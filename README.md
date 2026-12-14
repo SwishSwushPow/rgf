@@ -49,7 +49,8 @@ Identical releases bypass the backend.
 
 In one disposable VM the agent investigates upstream, checks out the new
 release, identifies outputs and prepares generation instructions. The guest
-driver records Git HEAD, removes candidate files, runs the script and copies
+driver records Git HEAD, rejects tracked edits, removes candidate files,
+runs the script and copies
 fresh outputs. The host compares these to the newer published package after
 VM shutdown. Only `matched` paths leave the patch. All other paths remain,
 including deleted files, unknowns, mismatches and missing outputs.
@@ -120,6 +121,7 @@ Write `result.json` in the same directory and exit zero. Example:
   "summary": "Rebuilt the bindings.",
   "revision": "0123456789abcdef0123456789abcdef01234567",
   "generated": ["src/bindings.rs"],
+  "unreproduced": [],
   "uncertain": [],
   "evidence": "Generation instructions in CONTRIBUTING.md",
   "command": "cargo xtask bindings"
@@ -127,9 +129,13 @@ Write `result.json` in the same directory and exit zero. Example:
 ```
 
 Use `complete` with at least one candidate and no uncertainty, `none`
-with both arrays empty, `partial` for unresolved work or `failed` when no
+with all path arrays empty, `partial` for unresolved work or `failed` when no
 outputs can be trusted. List each path at most once. Use full commit IDs
 and include the command when claiming generated files. For an unsuccessful
 investigation use a null revision and explain missing inputs in the summary.
-A nonzero process exit discards all output. Run `cargo test --locked` for
-offline protocol, patch and lifecycle tests after dependencies are fetched.
+Use the optional `unreproduced` list for known generated paths that could
+not be attempted. They count toward generated totals and stay in the patch.
+Reserve `uncertain` for ambiguous classifications. A nonzero process exit
+discards all output. Run `cargo test --locked` for
+offline protocol, patch and lifecycle tests with Bash, jq and Git after
+dependencies are fetched.

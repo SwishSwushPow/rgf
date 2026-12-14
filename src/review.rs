@@ -37,6 +37,8 @@ pub struct Finding {
     pub summary: String,
     pub revision: Option<String>,
     pub generated: Vec<String>,
+    #[serde(default)]
+    pub unreproduced: Vec<String>,
     pub uncertain: Vec<String>,
     pub evidence: String,
     pub command: String,
@@ -50,6 +52,7 @@ impl Finding {
             revision: None,
             generated: vec![],
             uncertain: vec![],
+            unreproduced: vec![],
             command: String::new(),
             evidence: String::new(),
         }
@@ -64,7 +67,12 @@ impl Finding {
             .map(|c| &c.path)
             .collect();
         let mut seen = BTreeSet::new();
-        for p in self.generated.iter().chain(&self.uncertain) {
+        for p in self
+            .generated
+            .iter()
+            .chain(&self.uncertain)
+            .chain(&self.unreproduced)
+        {
             ensure!(
                 known.contains(p) && seen.insert(p),
                 "unknown, deleted or duplicate path {p:?}"
@@ -76,7 +84,9 @@ impl Finding {
         );
         match self.outcome {
             Complete => ensure!(
-                !self.generated.is_empty() && self.uncertain.is_empty(),
+                !self.generated.is_empty()
+                    && self.uncertain.is_empty()
+                    && self.unreproduced.is_empty(),
                 "inconsistent complete report"
             ),
             None => ensure!(seen.is_empty(), "inconsistent no-generation report"),
@@ -102,6 +112,7 @@ pub enum Status {
     Matched,
     Mismatch,
     Missing,
+    Unreproduced,
     Uncertain,
     Manual,
     Deleted,
@@ -163,6 +174,7 @@ pub fn collect<'a>(r: &'a Request, new: &Files, out: &Path) -> Result<Report<'a>
 
 pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> Result<Report<'a>> {
     let generated: BTreeSet<_> = finding.generated.iter().collect();
+    let unreproduced: BTreeSet<_> = finding.unreproduced.iter().collect();
     let uncertain: BTreeSet<_> = finding.uncertain.iter().collect();
     let mut files = vec![];
     let mut matched = 0;
@@ -183,6 +195,8 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
             }
         } else if change.kind == "deleted" {
             Status::Deleted
+        } else if unreproduced.contains(&change.path) {
+            Status::Unreproduced
         } else if uncertain.contains(&change.path) {
             Status::Uncertain
         } else {
@@ -205,7 +219,7 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
         new: r.new,
         source: &r.source,
         warning,
-        generated: generated.len(),
+        generated: generated.len() + unreproduced.len(),
         finding,
         changed: files.len(),
         manual: files.len() - matched,
@@ -234,10 +248,11 @@ impl Report<'_> {
                 println!("All identified generated files match.")
             } else {
                 println!(
-                    "{} mismatched, {} missing, {} failed",
+                    "{} mismatched, {} missing, {} unreproduced, {} failed",
                     self.mismatched,
                     self.missing,
-                    self.generated - self.matched - self.mismatched - self.missing
+                    self.finding.unreproduced.len(),
+                    self.finding.generated.len() - self.matched - self.mismatched - self.missing
                 )
             }
         }

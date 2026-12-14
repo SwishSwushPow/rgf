@@ -13,6 +13,11 @@ if [[ "$output" == /mnt/result ]]; then
         exit 1
     fi
 fi
+if [[ ${2:-} == login ]]; then
+    cd "$HOME"
+    claude auth status >/dev/null || claude auth login
+    exit
+fi
 work=$(mktemp -d)
 cd "$work"
 cp "$input/request.json" .
@@ -26,11 +31,8 @@ if [[ -f "$input/agent.sh" ]]; then
     bash "$input/agent.sh" request.json "$input/prompt.md"
 else
     if ! claude auth status >/dev/null; then
-        if [[ ! -t 0 ]]; then
-            echo "Claude needs authentication. Run in a terminal to log in inside the VM." >&2
-            exit 1
-        fi
-        claude auth login
+        echo "Claude needs authentication. Run in a terminal to log in inside the VM." >&2
+        exit 1
     fi
     prompt=$(cat "$input/prompt.md")
     claude -p --dangerously-skip-permissions --max-turns 80 "$prompt" </dev/null
@@ -45,6 +47,11 @@ fi
 valid_plan
 request=$input/request.json
 revision=$(git -C repo rev-parse --verify HEAD 2>/dev/null || true)
+if [[ -n "$revision" ]] && ! git -C repo diff --quiet HEAD --; then
+    jq '.outcome="failed" |
+        .summary += "; tracked checkout edits detected before generation"' plan.json > dirty.json
+    mv dirty.json plan.json
+fi
 : > command.txt
 if jq -e '.outcome != "failed" and (.generated | length > 0)' plan.json >/dev/null; then
     test -n "$revision"

@@ -19,11 +19,13 @@ outputs as a substitute for generation.
    execution the harness DELETES all listed generated files under
    repo/<source.path_in_vcs>/. Your script must regenerate them there.
    Never restore them from Git, caches, preexisting outputs or release files.
-   Do not change the checkout revision. No sudo. Exclude candidates that
-   cannot be generated this way and list them as uncertain.
+   Do not change the checkout revision. Leave tracked files clean after
+   experimentation. No sudo. List known generated files that cannot be
+   regenerated this way in unreproduced. Only use uncertain when unsure
+   if a file is generated. Explain both in the summary.
 4. Write ./plan.json as one JSON object with exactly these fields:
    {"outcome":"complete","summary":"what was found or missing",
-    "generated":["src/example.rs"],"uncertain":[],
+    "generated":["src/example.rs"],"unreproduced":[],"uncertain":[],
     "evidence":"specific documentation, paths, lines, checkout justification"}
    Use package-relative changed paths exactly as listed in request.json, no
    globs or deleted files. For many files generate this JSON programmatically.

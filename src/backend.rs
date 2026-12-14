@@ -13,7 +13,19 @@ use std::{
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -> Result<()> {
-    if !interactive {
+    ensure!(
+        cleanup || !INTERRUPTED.load(Ordering::Relaxed),
+        "review interrupted"
+    );
+    ensure!(Instant::now() < deadline, "backend timed out");
+    // OpenSSH puts the controlling terminal in raw mode during login.
+    let mut tty = std::mem::MaybeUninit::<libc::termios>::uninit();
+    if interactive {
+        // tcgetattr initializes tty on success. Never read it on error.
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, tty.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    } else {
         cmd.stdin(Stdio::null()).process_group(0);
     }
     let program = cmd.get_program().to_owned();
@@ -27,7 +39,18 @@ fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -
         }
         let interrupted = !cleanup && INTERRUPTED.load(Ordering::Relaxed);
         if interrupted || Instant::now() >= deadline {
-            if !interactive {
+            if interactive {
+                // Let SSH unwind before falling back to a forced kill.
+                unsafe {
+                    libc::kill(child.id() as i32, libc::SIGTERM);
+                }
+                for _ in 0..20 {
+                    if child.try_wait()?.is_some() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            } else {
                 // The child leads its own process group and has not been reaped.
                 unsafe {
                     libc::killpg(child.id() as i32, libc::SIGKILL);
@@ -35,6 +58,12 @@ fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -
             }
             let _ = child.kill();
             let _ = child.wait();
+            if interactive {
+                // Saved above before spawning SSH.
+                unsafe {
+                    libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, tty.as_ptr());
+                }
+            }
             if interrupted {
                 bail!("review interrupted")
             }
@@ -75,12 +104,18 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
 
 fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result<()> {
     use std::io::{self, IsTerminal};
-    let version = Command::new("sendit")
-        .arg("--version")
-        .output()
-        .context("install sendit 0.12.0")?;
+    let version = tempfile::NamedTempFile::new()?;
+    run(
+        Command::new("sendit")
+            .arg("--version")
+            .stdout(version.reopen()?),
+        deadline,
+        false,
+        false,
+    )
+    .context("checking sendit 0.12.0")?;
     ensure!(
-        version.status.success() && version.stdout.trim_ascii() == b"sendit 0.12.0",
+        fs::read(version.path())?.trim_ascii() == b"sendit 0.12.0",
         "expected sendit 0.12.0"
     );
     let vm = || {
@@ -113,10 +148,19 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
         .context("booting sendit")?;
         let interactive =
             args.agent_script.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
+        if interactive {
+            run(
+                vm().args(["ssh", "bash", "./run.sh", "/mnt/result", "login"]),
+                deadline,
+                true,
+                false,
+            )
+            .context("Claude login in guest failed")?;
+        }
         run(
             vm().args(["ssh", "bash", "./run.sh", "/mnt/result"]),
             deadline,
-            interactive,
+            false,
             false,
         )
         .context("guest review failed")

@@ -207,3 +207,77 @@ fn checksum_failure_prevents_review() {
     let o = cli(d).args(["2.0.0", "--diff-only"]).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("checksum mismatch"));
 }
+
+#[test]
+fn claude_repairs_a_malformed_plan_in_the_same_workspace() {
+    let dir = fixture();
+    let d = dir.path();
+    // Only the no-generation branch runs here. It needs Bash, jq and Git.
+    script(
+        &d.join("sendit"),
+        r#"
+if [ "$1" = --version ]; then echo 'sendit 0.12.0'; exit; fi
+if [ "$3" = ssh ]; then
+    cd "$2"
+    exec bash ./run.sh "$2/../output"
+fi"#,
+    );
+    script(
+        &d.join("claude"),
+        r#"
+if [ "$1" = auth ]; then test "$2" = status; exit; fi
+test "$1" = -p
+test -s request.json
+if [ -f plan.json ]; then
+    echo '{"outcome":"none","summary":"handwritten","generated":[],"uncertain":[],"evidence":"inspected diff"}' > plan.json
+else
+    echo 'broken' > plan.json
+fi"#,
+    );
+    let r = report(d, cli(d).env("TMPDIR", d).arg("2.0.0"), 0);
+    assert_eq!(r["finding"]["outcome"], "none");
+    assert_eq!(r["manual"], 6);
+}
+
+#[test]
+fn dirty_checkout_fails_before_generation_and_reports_unreproduced() {
+    let dir = fixture();
+    let d = dir.path();
+    script(
+        &d.join("sendit"),
+        r#"
+if [ "$1" = --version ]; then echo 'sendit 0.12.0'; exit; fi
+if [ "$3" = ssh ]; then
+    cd "$2"
+    exec bash ./run.sh "$2/../output"
+fi"#,
+    );
+    script(
+        &d.join("adapter"),
+        r#"
+git init -q repo
+echo original > repo/input
+git -C repo add input
+git -C repo -c user.name=test -c user.email=test@example.org -c commit.gpgsign=false commit -qm initial
+echo edited > repo/input
+echo '{"outcome":"partial","summary":"incomplete","generated":["added"],"uncertain":[],"unreproduced":["missing"],"evidence":"docs"}' > plan.json
+"#,
+    );
+    let r = report(
+        d,
+        cli(d)
+            .env("TMPDIR", d)
+            .args(["2.0.0", "--agent-script", "adapter"]),
+        2,
+    );
+    assert_eq!(r["finding"]["outcome"], "failed");
+    assert!(
+        r["finding"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("tracked checkout edits")
+    );
+    assert_eq!(r["generated"], 2);
+    assert_eq!(r["files"][4]["status"], "unreproduced");
+    assert_eq!(r["manual"], 6);
+}
