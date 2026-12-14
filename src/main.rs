@@ -46,7 +46,7 @@ struct Args {
     /// Save the remaining Git patch here instead of a temporary file
     #[arg(long)]
     diff: Option<PathBuf>,
-    /// Write a separate upstream patch for identified generator paths
+    /// Save the generator patch here instead of a temporary file
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
     generator_diff: Option<PathBuf>,
     /// Host backend name or trusted program path
@@ -199,20 +199,23 @@ fn main() -> Result<ExitCode> {
         }
     };
     report.print(args.verbose);
-    if let Some(path) = args.generator_diff {
-        if let Some(comparison) = &report.generator_comparison {
-            let mut file =
-                tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-            file.write_all(&comparison.patch)?;
-            file.persist(&path)?;
-            println!("Generator patch saved to {}", path.display());
-        } else {
+    let generator_patch = match (&report.generator_comparison, args.generator_diff.as_deref()) {
+        (Some(comparison), destination) if !comparison.patch.is_empty() => {
+            Some(patch::write_generator(destination, &comparison.patch)?)
+        }
+        (Some(_), Some(path)) => {
+            patch::write_generator(Some(path), &[])?;
+            None
+        }
+        (None, Some(path)) => {
             eprintln!(
                 "Generator comparison unavailable. Left {} untouched.",
                 path.display()
             );
+            None
         }
-    }
+        _ => None,
+    };
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_vec_pretty(&report)?)?;
     }
@@ -225,10 +228,13 @@ fn main() -> Result<ExitCode> {
     if let Some(path) = args.save_script {
         save_script(&path, &report.finding.command)?;
     }
+    if let Some(path) = generator_patch {
+        patch::print_command("Review generator changes", &path)?;
+    }
     if report.manual > 0
         && let Some(path) = patch
     {
-        patch::print_command(&path)?;
+        patch::print_command("Review remaining crate changes", &path)?;
     }
     Ok(if report.incomplete() {
         ExitCode::from(2)

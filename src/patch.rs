@@ -51,13 +51,7 @@ pub fn write(path: Option<&Path>, report: &Report, old: &Files, new: &Files) -> 
         }
         verify_paths(&root, expected)?;
     }
-    let temp = match path {
-        Some(p) => tempfile::NamedTempFile::new_in(p.parent().unwrap_or(Path::new(".")))?,
-        None => tempfile::Builder::new()
-            .prefix("review-")
-            .suffix(".patch")
-            .tempfile()?,
-    };
+    let temp = patch_file(path, "review-")?;
     let status = Command::new("git")
         .current_dir(dir.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -81,6 +75,26 @@ pub fn write(path: Option<&Path>, report: &Report, old: &Files, new: &Files) -> 
         matches!(status.code(), Some(0 | 1)),
         "git diff failed: {status}"
     );
+    finish(temp, path)
+}
+
+pub fn write_generator(path: Option<&Path>, bytes: &[u8]) -> Result<PathBuf> {
+    let mut temp = patch_file(path, "generators-")?;
+    temp.write_all(bytes)?;
+    finish(temp, path)
+}
+
+fn patch_file(path: Option<&Path>, prefix: &str) -> Result<tempfile::NamedTempFile> {
+    Ok(match path {
+        Some(p) => tempfile::NamedTempFile::new_in(p.parent().unwrap_or(Path::new(".")))?,
+        None => tempfile::Builder::new()
+            .prefix(prefix)
+            .suffix(".patch")
+            .tempfile()?,
+    })
+}
+
+fn finish(temp: tempfile::NamedTempFile, path: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = path {
         temp.persist(path)?;
         Ok(path.to_owned())
@@ -89,7 +103,7 @@ pub fn write(path: Option<&Path>, report: &Report, old: &Files, new: &Files) -> 
     }
 }
 
-pub fn print_command(path: &Path) -> Result<()> {
+pub fn print_command(label: &str, path: &Path) -> Result<()> {
     let path = path
         .to_str()
         .context("patch path must be UTF-8 for display")?;
@@ -99,7 +113,7 @@ pub fn print_command(path: &Path) -> Result<()> {
     );
     // Shell redirection also handles filenames beginning with a dash.
     let quoted = path.replace('\'', "'\\''");
-    println!("\nReview the remaining changes\n  less < '{quoted}'");
+    println!("\n{label}\n  less < '{quoted}'");
     Ok(())
 }
 
