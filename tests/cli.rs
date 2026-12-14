@@ -760,6 +760,12 @@ jq -n --arg old "$old" --arg new "$new" '
  changes:[{path:"out",kind:"modified"}]}' > request.json
 echo '{"outcome":"complete","summary":"ok","generated":["out"],"uncertain":[],"evidence":"docs","generators":[{"name":"tool","details":"local","outputs":["out"],"paths":[{"role":"source","path":"tools [a]"}]}]}' > plan.json
 jq --slurpfile request request.json -esf "$GUEST/plan.jq" plan.json
+for field in '.generators[0].inputs' '.generators'; do
+    for invalid in null false; do
+        jq "$field = $invalid" plan.json > invalid.json
+        if jq --slurpfile request request.json -esf "$GUEST/plan.jq" invalid.json; then exit 1; fi
+    done
+done
 bash "$GUEST/compare.sh" request.json "$new"
 jq -e '. == [{"kind":"M","path":"tools [a]/generate"}]' changes.json
 grep -q '^+new' generator.patch

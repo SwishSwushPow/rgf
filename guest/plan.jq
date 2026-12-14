@@ -5,8 +5,8 @@ def generator:
     (.name | nonblank) and (.outputs | path_array and length > 0) and
     (.source_kind == null or (.source_kind | IN("in_repo","external","unknown"))) and
     ([.version,.repository,.directory] | all(.[]; . == null or nonblank)) and
-    ((.inputs // []) | type == "array" and all(.[];
-        (.name | nonblank) and (.version == null or (.version | nonblank)))) and
+    ((has("inputs") | not) or (.inputs | type == "array" and all(.[];
+        (.name | nonblank) and (.version == null or (.version | nonblank))))) and
     (.details | type == "string") and
     (.paths | type == "array" and all(.[];
         (.role | IN("source","input","template","configuration","dependency","instructions")) and
@@ -17,8 +17,8 @@ length == 1 and (.[0] |
     type == "object" and
     (keys - ["outcome","summary","generated","uncertain","unreproduced","evidence","generators"] == []) and
     ((.generated + (.unreproduced // [])) as $outputs |
-        ((.generators // []) | type == "array" and all(.[]; generator and
-            ((.outputs - $outputs) == [])))) and
+        ((has("generators") | not) or (.generators | type == "array" and all(.[]; generator and
+            ((.outputs - $outputs) == []))))) and
     (.summary | nonblank) and (.evidence | type == "string") and
     (.outcome == "failed" or (.evidence | nonblank)) and
     (.generated | path_array) and (.uncertain | path_array) and
