@@ -411,3 +411,115 @@ fn rejects_aliases_before_starting_the_backend() {
     assert!(!d.join("started").exists());
     assert!(!d.join("out.patch").exists());
 }
+
+fn export(d: &Path, kind: &str, name: &str) -> Vec<u8> {
+    let out = Command::new(env!("CARGO_BIN_EXE_review-generated-files"))
+        .current_dir(d)
+        .env("PATH", "")
+        .args([kind, name])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    out.stdout
+}
+
+#[test]
+fn default_named_and_exported_scripts_are_interchangeable() {
+    let dir = fixture();
+    let d = dir.path();
+    let backend = export(d, "--export-backend", "sendit");
+    let agent = export(d, "--export-agent", "claude");
+    assert_eq!(backend, include_bytes!("../backends/sendit.sh"));
+    assert_eq!(agent, include_bytes!("../agents/claude.sh"));
+    fs::write(d.join("my backend"), backend).unwrap();
+    fs::write(d.join("my agent"), agent).unwrap();
+    script(
+        &d.join("sendit"),
+        r#"
+if [ "$1" = --version ]; then echo 'sendit 0.12.0'; exit; fi
+test "$1" = -C
+cmp "$2/agent.sh" 'my agent'
+echo "$3" >> phases
+case "$3" in
+    run) test "$5" = --image; test "$6" = custom ;;
+    ssh) cd "$2"; exec bash ./run.sh "$2/../output" ;;
+esac"#,
+    );
+    script(
+        &d.join("claude"),
+        r#"
+if [ "$1" = auth ]; then test "$2" = status; exit; fi
+test "$1" = -p
+test -f request.json
+echo '{"outcome":"none","summary":"handwritten","generated":[],"uncertain":[],"evidence":"docs"}' > plan.json
+"#,
+    );
+    for args in [
+        vec![],
+        vec!["--backend", "sendit", "--agent", "claude"],
+        vec!["--backend", "./my backend", "--agent", "./my agent"],
+    ] {
+        fs::write(d.join("phases"), "").unwrap();
+        let r = report(
+            d,
+            cli(d)
+                .env("TMPDIR", d)
+                .args(["2.0.0", "--image", "custom"])
+                .args(args),
+            0,
+        );
+        assert_eq!(r["finding"]["outcome"], "none");
+        assert_eq!(
+            fs::read_to_string(d.join("phases")).unwrap(),
+            "run\nssh\nstop\nreset\n"
+        );
+    }
+}
+
+#[test]
+fn custom_lifecycle_can_use_an_independent_agent_and_always_attempts_cleanup() {
+    let dir = fixture();
+    let d = dir.path();
+    // Simulate the transport only. This fixture uses no external code.
+    fs::write(
+        d.join("backend"),
+        r#"#!/bin/bash
+# rgf: lifecycle-v1
+set -eu
+echo "$RGF_PHASE" >> phases
+test "$1" = "$RGF_INPUT/request.json"
+case "$RGF_PHASE" in
+    start) touch "$RGF_STATE/session"; test -z "${FAIL_START:-}" ;;
+    run) cd "$RGF_INPUT"; exec bash run.sh "$2" ;;
+    stop) test -f "$RGF_STATE/session" ;;
+    reset) test -z "${FAIL_RESET:-}" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::write(d.join("agent.sh"),r#"
+test -s "$1" && test -s "$2" || exit 1
+echo '{"outcome":"none","summary":"custom agent","generated":[],"uncertain":[],"evidence":"docs"}' > plan.json
+"#).unwrap();
+    for (flag, code, phases) in [
+        ("", 0, "start\nrun\nstop\nreset\n"),
+        ("FAIL_START", 2, "start\nstop\nreset\n"),
+        ("FAIL_RESET", 2, "start\nrun\nstop\nreset\n"),
+    ] {
+        fs::write(d.join("phases"), "").unwrap();
+        let mut cmd = cli(d);
+        cmd.env("TMPDIR", d)
+            .args(["2.0.0", "--backend", "./backend", "--agent", "./agent.sh"]);
+        if !flag.is_empty() {
+            cmd.env(flag, "1");
+        }
+        let r = report(d, &mut cmd, code);
+        assert_eq!(fs::read_to_string(d.join("phases")).unwrap(), phases);
+        if code == 0 {
+            assert_eq!(r["finding"]["summary"], "custom agent");
+        } else {
+            assert_eq!(r["finding"]["outcome"], "failed");
+        }
+    }
+}

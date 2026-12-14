@@ -62,7 +62,7 @@ An example using the same VM harness without Claude follows.
 
 ```sh
 cargo run --locked -- unicode-ident 1.0.24 1.0.27 \
-    --agent-script examples/unicode-ident.sh --json unicode.json --diff unicode.patch
+    --agent examples/unicode-ident.sh --json unicode.json --diff unicode.patch
 ```
 
 This scripted adapter attempts only the main Unicode table. Expect exit 2
@@ -105,7 +105,7 @@ invalid Claude plan gets one repair attempt within the same time limit.
 
 Use a dedicated sendit image without unrelated services, credentials or
 extra host shares. The VM has internet access. Check sendit's global network
-exceptions and image settings. The driver checks the sendit mount manifest
+exceptions and image settings. The backend checks the sendit mount manifest
 for unexpected shares before running the agent. The project is a temporary
 read-only directory with the request and driver. A separate writable result
 directory is discarded after the review. Only this temporary VM is stopped
@@ -119,19 +119,91 @@ does not prove an honest regeneration, correct source selection or benign
 generator. This single-pass workflow cannot detect deliberate copying by
 the agent or upstream code. Never run returned scripts directly on the host.
 
-## Plug in another agent
+## Choosing and exporting integrations
 
-* `--agent-script FILE` copies a Bash adapter into the same disposable VM.
-  It runs in a fresh writable guest directory with arguments `request.json`
-  and the path to the [task instructions](guest/prompt.md). Leave the Git
-  checkout in `repo/`, the classification in `plan.json` and the generation
-  commands in `generate.sh`. The [driver](guest/run.sh) runs them from the
-  repository root. See the [scripted example](examples/unicode-ident.sh).
-* `--backend PROGRAM` replaces sendit and Claude together. This is a
-  **trusted host executable**, invoked directly with two absolute path
-  arguments, the request JSON and an empty output directory. Use a wrapper
-  for flags or a local model. The backend owns isolation and regeneration.
-  Never execute untrusted crate code directly on the host.
+The binary embeds [sendit](backends/sendit.sh) and [Claude Code](agents/claude.sh).
+Installation needs no separate script files. These commands select the same
+integrations, with the third using local files from this repository.
+
+```sh
+review-generated-files unicode-ident 1.0.24 1.0.27
+review-generated-files unicode-ident 1.0.24 1.0.27 --backend sendit --agent claude
+review-generated-files unicode-ident 1.0.24 1.0.27 \
+    --backend ./backends/sendit.sh --agent ./agents/claude.sh
+```
+
+Export either script to customize it. Export writes just the script to
+stdout and requires no network, VM or authentication. The exported scripts
+run with Bash, so they need no executable bit. Keep the header comments.
+
+```sh
+review-generated-files --export-backend sendit > my-backend.sh
+review-generated-files --export-agent claude > my-agent.sh
+review-generated-files unicode-ident 1.0.24 1.0.27 \
+    --backend ./my-backend.sh --agent ./my-agent.sh
+```
+
+You can replace just one side. For a different model inside sendit, change
+the guest agent. For another VM manager, change the host backend. A local
+model must be reachable from the environment you select. The sendit
+backend uses internet-only networking by default.
+
+### Guest agents
+
+`--agent FILE` selects a Bash script copied to the input directory as
+`agent.sh`. The previous `--agent-script FILE` spelling remains an alias.
+The [guest driver](guest/run.sh) invokes the script in a fresh writable
+directory with two arguments, `request.json` and the absolute path to the
+[task instructions](guest/prompt.md). The guest variable `RGF_INPUT` points
+to the read-only input directory. Leave the Git checkout in `repo/`, the
+classification in `plan.json` and any generation commands in `generate.sh`.
+The driver validates the [plan shape](guest/plan.jq), clears target paths
+and runs the script from the repository root. See the [scripted
+example](examples/unicode-ident.sh).
+
+If the agent needs interactive login, include `# rgf: login-v1` on line
+one or two. When stdin and stdout are terminals a lifecycle backend first
+runs `bash ./agent.sh --login` in the guest with terminal access. Normal
+investigation runs without interactive input. Omit the marker for
+noninteractive agents.
+
+### Host backends
+
+**Only use trusted host programs.** Never run the agent, generated script
+or upstream code directly on the host. Use `./` for local backend paths.
+Bare names other than `sendit` use executable lookup on PATH.
+
+Each invocation gets two absolute path arguments, the request JSON and the
+output directory. Unmarked executables retain the original one-shot
+interface. They run once with `RGF_PHASE=run` and own their isolation and
+cleanup. They may ignore the selected agent if they implement generation
+themselves.
+
+For separate lifecycle calls, put `# rgf: lifecycle-v1` on line one or two of
+a Bash script. The Rust harness calls it with the same arguments and
+environment paths for every phase. Keep state in files across calls.
+
+| Variable | Meaning |
+| --- | --- |
+| `RGF_INPUT` | Host directory with `request.json`, `agent.sh`, `run.sh`, `plan.jq` and `prompt.md`. Share read-only. |
+| `RGF_STATE` | Private temporary host directory for backend state. Keep outside guest shares. |
+| `RGF_IMAGE` | Image selected with `--image`, default `rust` |
+| `RGF_PHASE` | Current action, as listed below |
+
+1. `start` creates the isolated environment and exposes the input directory
+   read-only and the output directory writable.
+2. `login` runs the optional guest login command above. Use `exec` for the
+   terminal client so it receives cancellation signals.
+3. `run` invokes `bash ./run.sh /guest/output/path` from the guest input
+   directory. Use the guest mount path for the output directory. The shared
+   driver requires Bash, Git, jq and GNU coreutils.
+4. `stop` shuts down the environment. `reset` removes its disposable state.
+   Both are attempted even after failed startup, interruption or timeout.
+   Each gets a separate 60-second limit. Handle resources that were never
+   created. Only clean up resources belonging to this review.
+
+The harness enforces a shared deadline for startup, login and investigation.
+All required phases must succeed for the host to compare outputs.
 
 ### Host backend protocol 1
 
