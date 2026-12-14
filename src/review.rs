@@ -1,0 +1,249 @@
+use crate::package::{Change, Files, Source, is_sha};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+
+#[derive(Serialize)]
+pub struct Request<'a> {
+    pub protocol: u8,
+    pub name: &'a str,
+    pub old: &'a str,
+    pub new: &'a str,
+    pub source: Source,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Complete,
+    None,
+    Partial,
+    Failed,
+    Unchanged,
+    Skipped,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Finding {
+    pub outcome: Outcome,
+    pub summary: String,
+    pub revision: Option<String>,
+    pub generated: Vec<String>,
+    pub uncertain: Vec<String>,
+    pub evidence: String,
+    pub command: String,
+}
+
+impl Finding {
+    pub fn empty(outcome: Outcome, summary: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            summary: summary.into(),
+            revision: None,
+            generated: vec![],
+            uncertain: vec![],
+            command: String::new(),
+            evidence: String::new(),
+        }
+    }
+    fn validate(&self, r: &Request) -> Result<()> {
+        use Outcome::*;
+        ensure!(!self.summary.trim().is_empty(), "empty agent summary");
+        let known: BTreeSet<_> = r
+            .changes
+            .iter()
+            .filter(|c| c.kind != "deleted")
+            .map(|c| &c.path)
+            .collect();
+        let mut seen = BTreeSet::new();
+        for p in self.generated.iter().chain(&self.uncertain) {
+            ensure!(
+                known.contains(p) && seen.insert(p),
+                "unknown, deleted or duplicate path {p:?}"
+            );
+        }
+        ensure!(
+            self.revision.as_deref().is_none_or(is_sha),
+            "invalid revision"
+        );
+        match self.outcome {
+            Complete => ensure!(
+                !self.generated.is_empty() && self.uncertain.is_empty(),
+                "inconsistent complete report"
+            ),
+            None => ensure!(seen.is_empty(), "inconsistent no-generation report"),
+            Partial | Failed => {}
+            _ => anyhow::bail!("reserved outcome"),
+        }
+        if self.outcome != Failed {
+            ensure!(!self.evidence.trim().is_empty(), "missing evidence");
+            if !self.generated.is_empty() {
+                ensure!(
+                    !self.command.trim().is_empty() && self.revision.is_some(),
+                    "missing generation command or checkout revision"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Matched,
+    Mismatch,
+    Missing,
+    Uncertain,
+    Manual,
+    Deleted,
+    Failed,
+}
+
+#[derive(Serialize)]
+pub struct FileResult<'a> {
+    #[serde(flatten)]
+    pub change: &'a Change,
+    pub status: Status,
+}
+#[derive(Serialize)]
+pub struct Report<'a> {
+    pub name: &'a str,
+    pub old: &'a str,
+    pub new: &'a str,
+    pub source: &'a Source,
+    pub warning: Option<&'static str>,
+    pub finding: Finding,
+    pub changed: usize,
+    pub generated: usize,
+    pub matched: usize,
+    pub manual: usize,
+    pub files: Vec<FileResult<'a>>,
+}
+
+// Backends return a flat directory. Never follow links or block on special files.
+fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+    let f = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(f.metadata()?.is_file(), "non-regular output");
+    let mut bytes = Vec::new();
+    f.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+pub fn collect<'a>(r: &'a Request, new: &Files, out: &Path) -> Result<Report<'a>> {
+    ensure!(
+        fs::symlink_metadata(out)?.is_dir(),
+        "invalid output directory"
+    );
+    let limit = 8 * 1024 * 1024;
+    let data = read_file(&out.join("result.json"), limit)?.context("missing result.json")?;
+    ensure!(data.len() <= limit as usize, "oversized agent report");
+    let finding: Finding = serde_json::from_slice(&data).context("invalid result.json")?;
+    finding.validate(r)?;
+    build(r, new, finding, out)
+}
+
+pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> Result<Report<'a>> {
+    let generated: BTreeSet<_> = finding.generated.iter().collect();
+    let uncertain: BTreeSet<_> = finding.uncertain.iter().collect();
+    let mut files = vec![];
+    let mut matched = 0;
+    for (id, change) in r.changes.iter().enumerate() {
+        let status = if generated.contains(&change.path) {
+            if finding.outcome == Outcome::Failed {
+                Status::Failed
+            } else {
+                let expected = &new[&change.path];
+                match read_file(&out.join(id.to_string()), expected.len() as u64)? {
+                    Some(bytes) if bytes == *expected => {
+                        matched += 1;
+                        Status::Matched
+                    }
+                    Some(_) => Status::Mismatch,
+                    None => Status::Missing,
+                }
+            }
+        } else if change.kind == "deleted" {
+            Status::Deleted
+        } else if uncertain.contains(&change.path) {
+            Status::Uncertain
+        } else {
+            Status::Manual
+        };
+        files.push(FileResult { change, status });
+    }
+    let warning = if finding.revision.is_some()
+        && (finding.revision != r.source.commit || r.source.dirty)
+    {
+        Some(
+            "Weaker provenance: checkout differs from the publication commit, the commit is unknown, or the publication was dirty.",
+        )
+    } else {
+        None
+    };
+    Ok(Report {
+        name: r.name,
+        old: r.old,
+        new: r.new,
+        source: &r.source,
+        warning,
+        generated: generated.len(),
+        finding,
+        changed: files.len(),
+        manual: files.len() - matched,
+        matched,
+        files,
+    })
+}
+
+impl Report<'_> {
+    pub fn incomplete(&self) -> bool {
+        matches!(self.finding.outcome, Outcome::Failed | Outcome::Partial)
+            || self.matched != self.generated
+    }
+    pub fn print(&self) {
+        println!(
+            "{}  {} → {}\n{} changed, {} identified as generated, {} byte-identical, {} require manual review",
+            self.name, self.old, self.new, self.changed, self.generated, self.matched, self.manual
+        );
+        println!("{:?}  {:?}", self.finding.outcome, self.finding.summary);
+        if let Some(rev) = &self.finding.revision {
+            println!("Checkout  {rev}")
+        }
+        if let Some(w) = self.warning {
+            println!("WARNING  {w}")
+        }
+        if !self.finding.evidence.is_empty() {
+            println!("Evidence  {:?}", self.finding.evidence)
+        }
+        if !self.finding.command.is_empty() {
+            println!("Generator  {:?}", self.finding.command)
+        }
+        for file in &self.files {
+            if file.status != Status::Matched {
+                println!(
+                    "  {:<10} {:<9} {}",
+                    format!("{:?}", file.status),
+                    file.change.kind,
+                    file.change.path
+                );
+            }
+        }
+    }
+}
