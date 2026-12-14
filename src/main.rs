@@ -25,6 +25,12 @@ struct Args {
     /// Trusted host executable receiving REQUEST_JSON and OUTPUT_DIR
     #[arg(long, conflicts_with = "diff_only")]
     backend: Option<PathBuf>,
+    /// Bash adapter to run inside sendit in place of Claude Code
+    #[arg(long,conflicts_with_all=["backend","diff_only"])]
+    agent_script: Option<PathBuf>,
+    /// Provisioned sendit image
+    #[arg(long,default_value="rust",conflicts_with_all=["backend","diff_only"])]
+    image: String,
     /// Total backend time limit in seconds
     #[arg(long,default_value_t=1800,value_parser=clap::value_parser!(u64).range(1..=86400))]
     timeout: u64,

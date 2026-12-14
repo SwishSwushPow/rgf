@@ -65,5 +65,74 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
             false,
         );
     }
-    bail!("sendit unavailable")
+    fs::write(input.join("run.sh"), include_str!("../guest/run.sh"))?;
+    fs::write(input.join("prompt.md"), include_str!("../guest/prompt.md"))?;
+    if let Some(script) = &args.agent_script {
+        fs::copy(script, input.join("agent.sh"))?;
+    }
+    sendit(args, &input, &output, deadline)
+}
+
+fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result<()> {
+    use std::io::{self, IsTerminal};
+    let version = Command::new("sendit")
+        .arg("--version")
+        .output()
+        .context("install sendit 0.12.0")?;
+    ensure!(
+        version.status.success() && version.stdout.trim_ascii() == b"sendit 0.12.0",
+        "expected sendit 0.12.0"
+    );
+    let vm = || {
+        let mut cmd = Command::new("sendit");
+        cmd.arg("-C").arg(input);
+        cmd
+    };
+    let mount = format!(
+        "{}:/mnt/result:rw",
+        output.to_str().context("non-UTF8 temporary directory")?
+    );
+    let result = (|| -> Result<()> {
+        run(
+            vm().args([
+                "run",
+                "--detach",
+                "--image",
+                &args.image,
+                "--read-only",
+                "--expose-git=false",
+                "--network",
+                "internet",
+                "--mount",
+                &mount,
+            ]),
+            deadline,
+            false,
+            false,
+        )
+        .context("booting sendit")?;
+        let interactive =
+            args.agent_script.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
+        run(
+            vm().args(["ssh", "bash", "./run.sh", "/mnt/result"]),
+            deadline,
+            interactive,
+            false,
+        )
+        .context("guest review failed")
+    })();
+
+    // Only the fresh temporary project owns this VM. Stop before reading
+    // untrusted guest outputs, even if the SSH session or agent failed.
+    let cleanup =
+        |cmd: &mut Command| run(cmd, Instant::now() + Duration::from_secs(60), false, true);
+    let stop = cleanup(vm().arg("stop"));
+    let reset = cleanup(vm().args(["reset", "--yes"]));
+    if let Err(e) = reset {
+        bail!(
+            "VM cleanup failed for {}: {e:#}; stop: {stop:?}; run: {result:?}",
+            input.display()
+        )
+    }
+    result
 }
