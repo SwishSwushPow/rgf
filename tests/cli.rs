@@ -386,3 +386,21 @@ fn final_command_reads_surviving_patch_even_with_shell_metacharacters() {
     assert!(!String::from_utf8_lossy(&unchanged.stdout).contains("less <"));
     assert!(!d.join("none.sh").exists());
 }
+
+#[test]
+fn rejects_aliases_before_starting_the_backend() {
+    let dir = fixture();
+    let d = dir.path();
+    std::os::unix::fs::symlink(d, d.join("alias")).unwrap();
+    script(&d.join("agent"), "touch started");
+    for path in ["./out.patch", "alias/out.patch", "./out.json"] {
+        let out = cli(d)
+            .args(["2.0.0", "--backend", "./agent", "--save-script", path])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("distinct output paths"));
+    }
+    assert!(!d.join("started").exists());
+    assert!(!d.join("out.patch").exists());
+}

@@ -69,14 +69,26 @@ fn save_script(path: &Path, script: &str) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<ExitCode> {
-    let args = Args::parse();
-    ensure!(
-        (args.json.is_none() || args.json != args.diff)
-            && (args.save_script.is_none()
-                || (args.save_script != args.json && args.save_script != args.diff)),
-        "choose distinct output paths"
-    );
+fn validate_outputs(args: &Args) -> Result<()> {
+    let mut destinations = std::collections::BTreeSet::new();
+    for path in [&args.json, &args.diff, &args.save_script]
+        .into_iter()
+        .flatten()
+    {
+        let name = path.file_name().context("expected an output filename")?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let resolved = parent
+            .canonicalize()
+            .with_context(|| format!("resolving output directory {}", parent.display()))?
+            .join(name);
+        ensure!(
+            destinations.insert(resolved),
+            "choose distinct output paths"
+        );
+    }
     if let Some(path) = &args.save_script {
         ensure!(
             !path.try_exists()?,
@@ -84,6 +96,12 @@ fn main() -> Result<ExitCode> {
             path.display()
         );
     }
+    Ok(())
+}
+
+fn main() -> Result<ExitCode> {
+    let args = Args::parse();
+    validate_outputs(&args)?;
     eprintln!(
         "Downloading and comparing {} {} → {}…",
         args.name, args.old, args.new
@@ -123,14 +141,19 @@ fn main() -> Result<ExitCode> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_vec_pretty(&report)?)?;
     }
+    let patch = if report.manual > 0 || args.diff.is_some() {
+        Some(patch::write(args.diff.as_deref(), &report, &a, &b)?)
+    } else {
+        None
+    };
+    // Save last with persist_noclobber even on case-insensitive filesystems.
     if let Some(path) = args.save_script {
         save_script(&path, &report.finding.command)?;
     }
-    if report.manual > 0 || args.diff.is_some() {
-        let path = patch::write(args.diff.as_deref(), &report, &a, &b)?;
-        if report.manual > 0 {
-            patch::print_command(&path)?;
-        }
+    if report.manual > 0
+        && let Some(path) = patch
+    {
+        patch::print_command(&path)?;
     }
     Ok(if report.incomplete() {
         ExitCode::from(2)
