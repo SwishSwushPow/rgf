@@ -24,6 +24,33 @@ A noninteractive run needs authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
+## Reviewing changes
+
+The default report shows the checkout, match counts and paths left to review.
+`A`, `M` and `D` mean added, modified and deleted. Progress goes to stderr,
+including elapsed time every 15 seconds during long backend commands. Login
+prompts, warnings and failure summaries remain visible.
+
+If manual changes remain, copy the last command to read the filtered patch
+in `less`. Press `q` to exit. With the example above the command is
+
+```sh
+less < 'remaining.patch'
+```
+
+Without `--diff`, a unique patch in the system temporary directory survives
+VM cleanup. You can delete this file when done. Use `--diff PATH` for a
+specific location that persists across system temporary file cleanup.
+
+- `--show-generated` lists byte-identical files separately. The patch still
+  excludes them.
+- `--verbose` or `-v` shows backend logs, Claude's response, the investigation
+  summary, evidence and generation commands.
+- `--save-script generate.sh` saves the returned script verbatim for inspection
+  without making it executable. Choose a new filename. If the backend returns
+  no script the tool prints a notice and leaves the path empty. Treat the
+  script as untrusted and keep execution inside a disposable VM.
+
 For just the full diff, add `--diff-only`. No VM, authentication or model
 is involved. Git patches include binary changes and are relative to the
 older unpacked crate root. Inspect them with `git apply --stat remaining.patch`.

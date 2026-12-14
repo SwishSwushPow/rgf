@@ -238,49 +238,106 @@ impl Report<'_> {
         matches!(self.finding.outcome, Outcome::Failed | Outcome::Partial)
             || self.matched != self.generated
     }
-    pub fn print(&self) {
-        println!(
-            "{}  {} → {}\n{} changed, {} identified as generated, {} byte-identical, {} require manual review",
-            self.name, self.old, self.new, self.changed, self.generated, self.matched, self.manual
-        );
-        if self.generated > 0 {
-            if self.generated == self.matched {
-                println!("All identified generated files match.")
+    pub fn print(&self, verbose: bool, show_generated: bool) {
+        println!("\n{}  {} → {}\n", self.name, self.old, self.new);
+        let agent = &self.finding;
+        if let Some(rev) = &agent.revision {
+            if self.warning.is_none() {
+                println!("✓ Checked out publication commit {:.8}", rev);
             } else {
-                println!(
-                    "{} mismatched, {} missing, {} unreproduced, {} failed",
-                    self.mismatched,
-                    self.missing,
-                    self.finding.unreproduced.len(),
-                    self.finding.generated.len() - self.matched - self.mismatched - self.missing
-                )
+                println!("Checkout  {rev}");
             }
-        }
-        println!(
-            "Agent outcome  {:?}  {:?}",
-            self.finding.outcome, self.finding.summary
-        );
-        if let Some(rev) = &self.finding.revision {
-            println!("Checkout  {rev}")
         }
         if let Some(w) = self.warning {
             println!("WARNING  {w}")
         }
-        if !self.finding.evidence.is_empty() {
-            println!("Evidence  {:?}", self.finding.evidence)
+        match agent.outcome {
+            Outcome::Unchanged => println!("No changed files."),
+            Outcome::Skipped => println!("Generation check skipped."),
+            Outcome::None => println!("No generated files identified."),
+            Outcome::Partial | Outcome::Failed => {
+                println!("{:?} review  {}", agent.outcome, safe_text(&agent.summary))
+            }
+            Outcome::Complete => {}
         }
-        if !self.finding.command.is_empty() {
-            println!("Generator  {:?}", self.finding.command)
-        }
-        for file in &self.files {
-            if file.status != Status::Matched {
+        if self.generated > 0 {
+            if self.generated == 1 && self.matched == 1 {
+                println!("✓ The generated file matches byte-for-byte.");
+            } else if self.generated == self.matched {
                 println!(
-                    "  {:<10} {:<9} {}",
-                    format!("{:?}", file.status),
-                    file.change.kind,
-                    file.change.path
+                    "✓ All {} identified generated files match byte-for-byte.",
+                    self.generated
+                );
+            } else {
+                println!(
+                    "Byte-identical generated files  {} of {}",
+                    self.matched, self.generated
+                );
+                println!(
+                    "{} mismatched, {} missing, {} unreproduced, {} failed",
+                    self.mismatched,
+                    self.missing,
+                    agent.unreproduced.len(),
+                    agent.generated.len() - self.matched - self.mismatched - self.missing
                 );
             }
         }
+        if verbose {
+            if !matches!(
+                agent.outcome,
+                Outcome::Failed | Outcome::Partial | Outcome::Skipped | Outcome::Unchanged
+            ) {
+                println!("\nAgent summary\n{}", safe_text(&agent.summary));
+            }
+            for (label, text) in [("Evidence", &agent.evidence), ("Generator", &agent.command)] {
+                if !text.is_empty() {
+                    println!("\n{label}\n{}", safe_text(text))
+                }
+            }
+        }
+        if show_generated && self.matched > 0 {
+            println!("\nReproduced files");
+            self.print_files(true);
+        }
+        if self.changed == 1 && self.manual == 1 {
+            println!("\n1 file requires manual review");
+            self.print_files(false);
+        } else if self.changed > 0 {
+            println!(
+                "\n{} of {} files require manual review",
+                self.manual, self.changed
+            );
+            self.print_files(false);
+        }
     }
+
+    fn print_files(&self, matched: bool) {
+        for f in &self.files {
+            if (f.status == Status::Matched) != matched {
+                continue;
+            }
+            let kind = match f.change.kind {
+                "added" => "A",
+                "deleted" => "D",
+                _ => "M",
+            };
+            print!("  {kind}  {}", f.change.path);
+            match f.status {
+                Status::Matched | Status::Manual | Status::Deleted => println!(),
+                _ => println!("  [{:?}]", f.status),
+            }
+        }
+    }
+}
+
+fn safe_text(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && !matches!(c, '\n' | '\t') {
+                '�'
+            } else {
+                c
+            }
+        })
+        .collect()
 }

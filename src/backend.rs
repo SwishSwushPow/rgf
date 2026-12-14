@@ -2,6 +2,7 @@ use crate::{Args, review::Request};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
+    io::{Read, Seek, SeekFrom},
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -32,7 +33,14 @@ fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {program:?}"))?;
+    let started = Instant::now();
+    let mut next_update = 15;
     loop {
+        let elapsed = started.elapsed().as_secs();
+        if !interactive && elapsed >= next_update {
+            eprintln!("  Still working… {elapsed}s elapsed");
+            next_update = elapsed + 15;
+        }
         if let Some(status) = child.try_wait()? {
             ensure!(status.success(), "{program:?} exited with {status}");
             return Ok(());
@@ -73,6 +81,27 @@ fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -
     }
 }
 
+// Login uses the real terminal. Other backend commands are quiet unless
+// requested, with a short diagnostic retained on failure.
+fn logged_run(cmd: &mut Command, deadline: Instant, verbose: bool, cleanup: bool) -> Result<()> {
+    if verbose {
+        return run(cmd, deadline, false, cleanup);
+    }
+    let mut log = tempfile::tempfile()?;
+    cmd.stdout(Stdio::null()).stderr(log.try_clone()?);
+    if let Err(e) = run(cmd, deadline, false, cleanup) {
+        let size = log.metadata()?.len();
+        log.seek(SeekFrom::Start(size.saturating_sub(512)))?;
+        let mut tail = Vec::new();
+        log.take(512).read_to_end(&mut tail)?;
+        if !tail.is_empty() {
+            bail!("{e:#}: {}", String::from_utf8_lossy(&tail).trim());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))?;
     let input = root.join("input");
@@ -85,12 +114,13 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
     )?;
     let deadline = Instant::now() + Duration::from_secs(args.timeout);
     if let Some(program) = &args.backend {
-        return run(
+        eprintln!("Running review backend…");
+        return logged_run(
             Command::new(program)
                 .arg(input.join("request.json"))
                 .arg(output),
             deadline,
-            false,
+            args.verbose,
             false,
         );
     }
@@ -128,7 +158,8 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
         output.to_str().context("non-UTF8 temporary directory")?
     );
     let result = (|| -> Result<()> {
-        run(
+        eprintln!("Starting disposable sendit VM…");
+        logged_run(
             vm().args([
                 "run",
                 "--detach",
@@ -142,7 +173,7 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
                 &mount,
             ]),
             deadline,
-            false,
+            args.verbose,
             false,
         )
         .context("booting sendit")?;
@@ -157,10 +188,11 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
             )
             .context("Claude login in guest failed")?;
         }
-        run(
+        eprintln!("Investigating and regenerating files in the VM…");
+        logged_run(
             vm().args(["ssh", "bash", "./run.sh", "/mnt/result"]),
             deadline,
-            false,
+            args.verbose,
             false,
         )
         .context("guest review failed")
@@ -168,8 +200,15 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
 
     // Only the fresh temporary project owns this VM. Stop before reading
     // untrusted guest outputs, even if the SSH session or agent failed.
-    let cleanup =
-        |cmd: &mut Command| run(cmd, Instant::now() + Duration::from_secs(60), false, true);
+    eprintln!("Cleaning up VM…");
+    let cleanup = |cmd: &mut Command| {
+        logged_run(
+            cmd,
+            Instant::now() + Duration::from_secs(60),
+            args.verbose,
+            true,
+        )
+    };
     let stop = cleanup(vm().arg("stop"));
     let reset = cleanup(vm().args(["reset", "--yes"]));
     if let Err(e) = reset {
@@ -178,5 +217,6 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
             input.display()
         )
     }
+    eprintln!("✓ VM cleaned up");
     result
 }

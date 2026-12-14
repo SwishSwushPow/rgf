@@ -2,15 +2,15 @@ use crate::{
     package::Files,
     review::{Report, Status},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
-pub fn write(path: &Path, report: &Report, old: &Files, new: &Files) -> Result<()> {
+pub fn write(path: Option<&Path>, report: &Report, old: &Files, new: &Files) -> Result<PathBuf> {
     let dir = tempfile::tempdir()?;
     for (side, files) in [("a", old), ("b", new)] {
         let root = dir.path().join(side);
@@ -26,7 +26,13 @@ pub fn write(path: &Path, report: &Report, old: &Files, new: &Files) -> Result<(
             }
         }
     }
-    let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let temp = match path {
+        Some(p) => tempfile::NamedTempFile::new_in(p.parent().unwrap_or(Path::new(".")))?,
+        None => tempfile::Builder::new()
+            .prefix("review-")
+            .suffix(".patch")
+            .tempfile()?,
+    };
     let status = Command::new("git")
         .current_dir(dir.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -50,6 +56,24 @@ pub fn write(path: &Path, report: &Report, old: &Files, new: &Files) -> Result<(
         matches!(status.code(), Some(0 | 1)),
         "git diff failed: {status}"
     );
-    temp.persist(path)?;
+    if let Some(path) = path {
+        temp.persist(path)?;
+        Ok(path.to_owned())
+    } else {
+        Ok(temp.keep()?.1)
+    }
+}
+
+pub fn print_command(path: &Path) -> Result<()> {
+    let path = path
+        .to_str()
+        .context("patch path must be UTF-8 for display")?;
+    ensure!(
+        !path.chars().any(char::is_control),
+        "cannot display control characters in patch path"
+    );
+    // Shell redirection also handles filenames beginning with a dash.
+    let quoted = path.replace('\'', "'\\''");
+    println!("\nReview the remaining changes\n  less < '{quoted}'");
     Ok(())
 }

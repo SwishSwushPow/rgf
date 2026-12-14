@@ -281,3 +281,108 @@ echo '{"outcome":"partial","summary":"incomplete","generated":["added"],"uncerta
     assert_eq!(r["files"][4]["status"], "unreproduced");
     assert_eq!(r["manual"], 6);
 }
+
+#[test]
+fn concise_review_and_explicit_details() {
+    let dir = fixture();
+    let d = dir.path();
+    let result = json!({
+        "outcome":"complete","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "generated":["generated.rs"],"uncertain":[],"summary":"agent summary",
+        "command":"#!/bin/bash\necho example\n","evidence":"specific evidence"
+    });
+    script(
+        &d.join("agent"),
+        &format!(
+            r#"
+echo "agent transcript"
+echo "agent stderr" >&2
+printf '%s' '{result}' > "$2/result.json"
+printf '2.0.0' > "$2/3"
+"#
+        ),
+    );
+    let run = |flags: &[&str]| {
+        let out = cli(d)
+            .args(["2.0.0", "--backend", "./agent"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (quiet, progress) = run(&["--save-script", "generation.sh"]);
+    assert!(quiet.contains("5 of 6 files require manual review"));
+    assert!(quiet.contains("WARNING"));
+    assert!(quiet.contains("other file"));
+    assert!(!quiet.contains("generated.rs"));
+    assert!(!quiet.contains("agent transcript"));
+    assert!(!quiet.contains("specific evidence"));
+    assert!(!quiet.contains("echo example"));
+    assert!(!progress.contains("agent stderr"));
+    assert!(progress.contains("Running review backend"));
+    assert!(quiet.trim_end().ends_with("less < 'out.patch'"));
+    let saved = d.join("generation.sh");
+    assert_eq!(fs::read_to_string(&saved).unwrap(), result["command"]);
+    assert_eq!(
+        fs::metadata(&saved).unwrap().permissions().mode() & 0o111,
+        0
+    );
+    let (verbose, logs) = run(&["--verbose", "--show-generated"]);
+    assert!(verbose.contains("agent transcript"));
+    assert!(verbose.contains("agent summary"));
+    assert!(verbose.contains("specific evidence"));
+    assert!(verbose.contains("#!/bin/bash\necho example"));
+    assert!(logs.contains("agent stderr"));
+    assert!(verbose.contains("generated.rs"));
+    assert!(
+        !fs::read_to_string(d.join("out.patch"))
+            .unwrap()
+            .contains("generated.rs")
+    );
+}
+
+#[test]
+fn final_command_reads_surviving_patch_even_with_shell_metacharacters() {
+    let dir = fixture();
+    let d = dir.path();
+    script(&d.join("less"), "cat");
+    let path = d.join("Bob's $review");
+    fs::create_dir(&path).unwrap();
+    for args in [vec![], vec!["--diff", "Bob's $review/changes.patch"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_review-generated-files"))
+            .current_dir(d)
+            .env("TMPDIR", &path)
+            .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+            .args(["demo", "1.0.0", "2.0.0", "--diff-only"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let report = String::from_utf8(out.stdout).unwrap();
+        let cmd = report.lines().last().unwrap().trim();
+        assert!(cmd.starts_with("less < "));
+        let read = Command::new("sh")
+            .current_dir(d)
+            .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+            .args(["-c", cmd])
+            .output()
+            .unwrap();
+        assert!(read.status.success(), "{read:?}");
+        assert!(
+            String::from_utf8(read.stdout)
+                .unwrap()
+                .contains("diff --git a/generated.rs b/generated.rs")
+        );
+    }
+    let unchanged = cli(d)
+        .args(["1.0.0", "--save-script", "none.sh"])
+        .output()
+        .unwrap();
+    assert!(unchanged.status.success());
+    assert!(!String::from_utf8_lossy(&unchanged.stdout).contains("less <"));
+    assert!(!d.join("none.sh").exists());
+}

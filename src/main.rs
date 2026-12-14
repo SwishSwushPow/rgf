@@ -2,10 +2,15 @@ mod backend;
 mod package;
 mod patch;
 mod review;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use review::{Finding, Outcome, Request};
-use std::{fs, path::PathBuf, process::ExitCode};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 #[derive(Parser)]
 #[command(
@@ -16,10 +21,19 @@ struct Args {
     name: String,
     old: String,
     new: String,
+    /// Show backend logs, the agent response, evidence and generation commands
+    #[arg(short, long)]
+    verbose: bool,
+    /// List successfully reproduced files as well as manual changes
+    #[arg(long)]
+    show_generated: bool,
+    /// Save the returned generation script for inspection (new file only)
+    #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
+    save_script: Option<PathBuf>,
     /// Write a machine-readable review including every changed file
     #[arg(long)]
     json: Option<PathBuf>,
-    /// Write a binary-capable Git patch for the remaining changes
+    /// Save the remaining Git patch here instead of a temporary file
     #[arg(long)]
     diff: Option<PathBuf>,
     /// Trusted host executable receiving REQUEST_JSON and OUTPUT_DIR
@@ -39,11 +53,40 @@ struct Args {
     diff_only: bool,
 }
 
+fn save_script(path: &Path, script: &str) -> Result<()> {
+    if script.trim().is_empty() {
+        eprintln!("No generation script was returned. No script saved.");
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    file.write_all(script.as_bytes())?;
+    file.persist_noclobber(path)
+        .with_context(|| format!("saving script to {}", path.display()))?;
+    println!(
+        "Saved generation script for inspection at {}",
+        path.display()
+    );
+    Ok(())
+}
+
 fn main() -> Result<ExitCode> {
     let args = Args::parse();
     ensure!(
-        args.json.is_none() || args.json != args.diff,
+        (args.json.is_none() || args.json != args.diff)
+            && (args.save_script.is_none()
+                || (args.save_script != args.json && args.save_script != args.diff)),
         "choose distinct output paths"
+    );
+    if let Some(path) = &args.save_script {
+        ensure!(
+            !path.try_exists()?,
+            "script path already exists: {}",
+            path.display()
+        );
+    }
+    eprintln!(
+        "Downloading and comparing {} {} → {}…",
+        args.name, args.old, args.new
     );
     let (a, b) = package::download(&args.name, &args.old, &args.new)?;
     let request = Request {
@@ -76,12 +119,18 @@ fn main() -> Result<ExitCode> {
             )?,
         }
     };
-    report.print();
+    report.print(args.verbose, args.show_generated);
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_vec_pretty(&report)?)?;
     }
-    if let Some(path) = args.diff {
-        patch::write(&path, &report, &a, &b)?;
+    if let Some(path) = args.save_script {
+        save_script(&path, &report.finding.command)?;
+    }
+    if report.manual > 0 || args.diff.is_some() {
+        let path = patch::write(args.diff.as_deref(), &report, &a, &b)?;
+        if report.manual > 0 {
+            patch::print_command(&path)?;
+        }
     }
     Ok(if report.incomplete() {
         ExitCode::from(2)
