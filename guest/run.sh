@@ -8,7 +8,7 @@ cp "$input/request.json" .
 RGF_INPUT="$input" bash "$input/agent.sh" request.json "$input/prompt.md"
 
 # Use the immutable request to resolve candidates, never agent-provided paths.
-jq -esf "$input/plan.jq" plan.json >/dev/null
+jq --slurpfile request "$input/request.json" -esf "$input/plan.jq" plan.json >/dev/null
 request=$input/request.json
 revision=$(git -C repo rev-parse --verify HEAD 2>/dev/null || true)
 if [[ -n "$revision" ]] && ! git -C repo diff --quiet HEAD --; then

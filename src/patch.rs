@@ -10,21 +10,46 @@ use std::{
     process::Command,
 };
 
+// Git reads directory entries, which may spell a path differently from the archive.
+fn verify_paths(root: &Path, mut expected: std::collections::BTreeSet<PathBuf>) -> Result<()> {
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path.strip_prefix(root)?;
+                ensure!(
+                    expected.remove(relative),
+                    "temporary filesystem changed patch path spelling to {relative:?}"
+                );
+            }
+        }
+    }
+    ensure!(expected.is_empty(), "temporary filesystem lost patch paths");
+    Ok(())
+}
+
 pub fn write(path: Option<&Path>, report: &Report, old: &Files, new: &Files) -> Result<PathBuf> {
     let dir = tempfile::tempdir()?;
     for (side, files) in [("a", old), ("b", new)] {
         let root = dir.path().join(side);
         fs::create_dir(&root)?;
+        let mut expected = std::collections::BTreeSet::new();
         for f in &report.files {
             if f.status == Status::Matched {
                 continue;
             }
             if let Some(data) = files.get(&f.change.path) {
+                expected.insert(PathBuf::from(&f.change.path));
                 let target = root.join(&f.change.path);
                 fs::create_dir_all(target.parent().unwrap())?;
                 File::create_new(target)?.write_all(data)?;
             }
         }
+        verify_paths(&root, expected)?;
     }
     let temp = match path {
         Some(p) => tempfile::NamedTempFile::new_in(p.parent().unwrap_or(Path::new(".")))?,
@@ -76,4 +101,24 @@ pub fn print_command(path: &Path) -> Result<()> {
     let quoted = path.replace('\'', "'\\''");
     println!("\nReview the remaining changes\n  less < '{quoted}'");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_spelling_of_parent_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/a"), "a").unwrap();
+        fs::create_dir_all(root.join("SRC")).unwrap();
+        fs::write(root.join("SRC/b"), "b").unwrap();
+        let expected = [PathBuf::from("src/a"), PathBuf::from("SRC/b")].into();
+        assert_eq!(
+            verify_paths(root, expected).is_err(),
+            root.join("src/b").exists()
+        );
+    }
 }

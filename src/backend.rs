@@ -319,7 +319,8 @@ pub fn execute(
         )
     }
     eprintln!("✓ Review environment cleaned up");
-    if replay.is_some() && result.is_err() && !INTERRUPTED.load(Ordering::Relaxed) {
+    ensure!(!INTERRUPTED.load(Ordering::Relaxed), "review interrupted");
+    if replay.is_some() && result.is_err() {
         return Ok(Attempt::ReplayFailed);
     }
     result.map(|_| Attempt::Finished)

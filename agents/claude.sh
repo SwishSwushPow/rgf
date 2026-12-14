@@ -16,7 +16,7 @@ fi
 # The driver placed request.json in the current writable workspace.
 prompt=$(cat "$2")
 claude -p --dangerously-skip-permissions --max-turns 80 "$prompt" </dev/null
-if ! jq -esf "$RGF_INPUT/plan.jq" plan.json >/dev/null; then
+if ! jq --slurpfile request "$RGF_INPUT/request.json" -esf "$RGF_INPUT/plan.jq" plan.json >/dev/null; then
     claude -p --dangerously-skip-permissions --max-turns 10 \
         "$prompt
 Prior attempt left missing or invalid plan.json. Repair the plan using existing work." </dev/null

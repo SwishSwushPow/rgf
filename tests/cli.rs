@@ -256,12 +256,23 @@ test -s request.json
 if [ -f plan.json ]; then
     echo '{"outcome":"none","summary":"handwritten","generated":[],"uncertain":[],"evidence":"inspected diff"}' > plan.json
 else
-    echo 'broken' > plan.json
+    echo "$BAD_PLAN" > plan.json
 fi"#,
     );
-    let r = report(d, cli(d).env("TMPDIR", d).arg("2.0.0"), 0);
-    assert_eq!(r["finding"]["outcome"], "none");
-    assert_eq!(r["manual"], 6);
+    for bad in [
+        "broken",
+        r#"{"outcome":"complete","generated":[],"uncertain":[],"summary":"ok","evidence":"docs"}"#,
+        r#"{"outcome":"none","generated":[],"uncertain":[],"unreproduced":"bad","summary":"ok","evidence":"docs"}"#,
+        r#"{"outcome":"partial","generated":[],"uncertain":["deleted"],"summary":"ok","evidence":"docs"}"#,
+    ] {
+        let r = report(
+            d,
+            cli(d).env("BAD_PLAN", bad).env("TMPDIR", d).arg("2.0.0"),
+            0,
+        );
+        assert_eq!(r["finding"]["outcome"], "none");
+        assert_eq!(r["manual"], 6);
+    }
 }
 
 #[test]
@@ -433,6 +444,13 @@ fn rejects_aliases_before_starting_the_backend() {
         assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stderr).contains("distinct output paths"));
     }
+    std::os::unix::fs::symlink("out.patch", d.join("out.json")).unwrap();
+    let out = cli(d)
+        .args(["2.0.0", "--backend", "./agent"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("dangling JSON symlink"));
     assert!(!d.join("started").exists());
     assert!(!d.join("out.patch").exists());
 }
@@ -646,4 +664,58 @@ esac"#,
         fs::read_to_string(d.join("calls")).unwrap(),
         "agent\nreplay\nreplay\nagent\nagent\n"
     );
+}
+
+#[test]
+fn interrupt_during_cleanup_still_resets_and_fails_review() {
+    let dir = fixture();
+    let d = dir.path();
+    fs::write(d.join("agent"), r#"# rgf: lifecycle-v1
+case "$RGF_PHASE" in
+run) echo '{"outcome":"none","summary":"ok","generated":[],"uncertain":[],"evidence":"docs","command":""}' > "$2/result.json";;
+stop) kill -INT "$PPID";;
+reset) touch reset-done;;
+esac"#).unwrap();
+    let r = report(d, cli(d).args(["2.0.0", "--backend", "./agent"]), 2);
+    assert!(d.join("reset-done").exists());
+    assert_eq!(r["finding"]["summary"], "review interrupted");
+}
+
+#[test]
+fn output_names_follow_filesystem_case_rules() {
+    let dir = fixture();
+    let d = dir.path();
+    fs::write(d.join("probe"), "").unwrap();
+    let insensitive = d.join("PROBE").exists();
+    let out = Command::new(env!("CARGO_BIN_EXE_review-generated-files"))
+        .current_dir(d)
+        .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+        .args([
+            "demo",
+            "1.0.0",
+            "2.0.0",
+            "--diff-only",
+            "--json",
+            "result",
+            "--diff",
+            "RESULT",
+        ])
+        .output()
+        .unwrap();
+    if insensitive {
+        assert!(String::from_utf8_lossy(&out.stderr).contains("distinct output paths"));
+        assert!(!d.join("result").exists());
+    } else {
+        assert!(out.status.success());
+        assert!(
+            fs::read_to_string(d.join("result"))
+                .unwrap()
+                .starts_with('{')
+        );
+        assert!(
+            fs::read_to_string(d.join("RESULT"))
+                .unwrap()
+                .starts_with("diff")
+        );
+    }
 }

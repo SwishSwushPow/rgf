@@ -77,7 +77,12 @@ fn save_script(path: &Path, script: &str) -> Result<()> {
 }
 
 fn validate_outputs(args: &Args) -> Result<()> {
-    let mut destinations = std::collections::BTreeSet::new();
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        os::unix::fs::MetadataExt,
+    };
+    let mut directories = BTreeMap::new();
+    let mut existing = BTreeSet::new();
     for path in [&args.json, &args.diff, &args.save_script]
         .into_iter()
         .flatten()
@@ -87,14 +92,47 @@ fn validate_outputs(args: &Args) -> Result<()> {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let resolved = parent
-            .canonicalize()
-            .with_context(|| format!("resolving output directory {}", parent.display()))?
-            .join(name);
-        ensure!(
-            destinations.insert(resolved),
-            "choose distinct output paths"
-        );
+        let dir = parent
+            .metadata()
+            .with_context(|| format!("resolving output directory {}", parent.display()))?;
+        directories
+            .entry((dir.dev(), dir.ino()))
+            .or_insert_with(|| (parent, Vec::new()))
+            .1
+            .push(name);
+        if path.try_exists()? {
+            let file = path.metadata()?;
+            ensure!(
+                existing.insert((file.dev(), file.ino())),
+                "choose distinct output paths"
+            );
+        } else if args.json.as_ref() == Some(path)
+            && (args.diff.is_some() || args.save_script.is_some())
+        {
+            // Writing JSON follows links. A missing target could be another output.
+            ensure!(
+                !path.is_symlink(),
+                "cannot verify distinct output paths for dangling JSON symlink {}",
+                path.display()
+            );
+        }
+    }
+    // Probe the destination filesystem's case and Unicode rules without touching outputs.
+    for (parent, names) in directories.into_values() {
+        if names.len() < 2 {
+            continue;
+        }
+        let probe = tempfile::tempdir_in(parent)?;
+        for name in names {
+            match fs::File::create_new(probe.path().join(name)) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    anyhow::bail!("choose distinct output paths")
+                }
+                result => {
+                    result?;
+                }
+            }
+        }
     }
     if let Some(path) = &args.save_script {
         ensure!(
