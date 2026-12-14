@@ -41,7 +41,7 @@ revisions, different repository URLs, failed comparisons and patches over
 left untouched. Check the message before opening a previous patch.
 
 JSON includes `old_source`, `finding.generators` (see [the prompt](guest/prompt.md)),
-`cached_recipe` and `generator_comparison` (null when unavailable, otherwise
+`unmapped_outputs` (outputs with unknown generators), `cached_recipe` and `generator_comparison` (null when unavailable, otherwise
 `changes` with Git status letters and repository paths). Cached details and
 paths reflect the original investigation. Use `--no-cache` to rediscover them.
 Discovery can miss inputs. If outputs change without corresponding upstream
@@ -57,6 +57,7 @@ requires an HTTPS repository and a clean checkout at the recorded commit.
 The recipe contains generator metadata, the Bash script, repository, crate directory and output
 paths. Treat the script as untrusted.
 
+Recipes predating generator tracking trigger a fresh investigation once.
 On later reviews with the same repository and crate directory, the tool
 tries the script in a disposable VM at the new release's commit before
 Claude login. Only previously identified outputs that changed and still

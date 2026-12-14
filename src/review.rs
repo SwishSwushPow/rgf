@@ -189,6 +189,7 @@ pub struct Report<'a> {
     pub finding: Finding,
     pub generator_comparison: Option<GeneratorComparison>,
     pub cached_recipe: bool,
+    pub unmapped_outputs: Vec<String>,
     pub changed: usize,
     pub generated: usize,
     pub matched: usize,
@@ -274,7 +275,16 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
     } else {
         None
     };
+    let mapped: BTreeSet<_> = finding.generators.iter().flat_map(|g| &g.outputs).collect();
+    let unmapped_outputs = finding
+        .generated
+        .iter()
+        .chain(&finding.unreproduced)
+        .filter(|path| !mapped.contains(path))
+        .cloned()
+        .collect();
     Ok(Report {
+        unmapped_outputs,
         name: r.name,
         old: r.old,
         new: r.new,
@@ -346,12 +356,15 @@ impl Report<'_> {
                 );
             }
         }
-        if !agent.generators.is_empty() {
+        if self.generated > 0 {
             println!("\nGenerator review (identified paths only)");
             if self.cached_recipe {
                 println!(
                     "Cached paths and details may be stale. Use --no-cache to rediscover inputs."
                 );
+            }
+            for output in &self.unmapped_outputs {
+                println!("  Unknown generator for {}", safe_text(output));
             }
             for generator in &agent.generators {
                 println!(
@@ -406,11 +419,7 @@ impl Report<'_> {
             self.print_files(true);
         }
         if self.changed > 0 && self.manual == 0 {
-            if agent.generators.is_empty() {
-                println!("\nNo files require manual review.");
-            } else {
-                println!("\nNo remaining crate changes. Review the generator information above.");
-            }
+            println!("\nNo remaining crate changes. Review the generator information above.");
         } else if self.changed == 1 {
             println!("\n1 file requires manual review");
             self.print_files(false);

@@ -654,6 +654,11 @@ esac"#,
     run("3.0.0", &[]);
     let path = d.join("cache/rgf/v1/demo.json");
     let original = fs::read_to_string(&path).unwrap();
+    let mut legacy: Value = serde_json::from_str(&original).unwrap();
+    legacy.as_object_mut().unwrap().remove("generators");
+    fs::write(&path, legacy.to_string()).unwrap();
+    run("2.0.0", &[]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
     fs::write(
         &path,
         original.replace("jq -jr .new ../request.json", "printf stale"),
@@ -664,7 +669,7 @@ esac"#,
     run("3.0.0", &["--no-cache"]);
     assert_eq!(
         fs::read_to_string(d.join("calls")).unwrap(),
-        "agent\nreplay\nreplay\nagent\nagent\n"
+        "agent\nreplay\nagent\nreplay\nagent\nagent\n"
     );
 }
 
@@ -788,6 +793,7 @@ echo upstream > "$2/generator.patch"
             ]),
             2,
         );
+        assert_eq!(r["unmapped_outputs"], json!(["added", "missing"]));
         assert_eq!(r["generator_comparison"].is_object(), known);
         assert_eq!(
             fs::read_to_string(d.join("generator.patch")).unwrap(),

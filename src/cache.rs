@@ -16,7 +16,7 @@ struct Recipe {
     repository: String,
     path_in_vcs: String,
     generated: Vec<String>,
-    #[serde(default)]
+    // Legacy recipes lack generator discovery. Reinvestigate once on upgrade.
     generators: Vec<review::Generator>,
     command: String,
 }
