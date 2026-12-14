@@ -33,7 +33,14 @@ between both publication commits, including paths outside the packaged crate.
 It may fetch the older commit from origin. External tool versions and gaps
 are described by the agent, without independently comparing external repos.
 
-Use `--generator-diff FILE` for a separate Git review patch. Binary changes
+The summary shows generator and input versions when known. Shared paths
+appear once with all relevant roles. Use `--verbose` for investigation notes
+and the paths associated with each generator. JSON retains these details.
+
+When upstream changes are found, the CLI saves a separate temporary patch
+and prints a `less` command before the crate review command. This patch
+survives VM cleanup. Use `--generator-diff FILE` to choose its destination.
+Paths are relative to the upstream repository root. Binary changes
 are marked without embedding their contents. An empty patch means the listed
 paths were unchanged. Missing paths in both trees, dirty or unavailable
 revisions, different repository URLs, failed comparisons and patches over
@@ -57,7 +64,7 @@ requires an HTTPS repository and a clean checkout at the recorded commit.
 The recipe contains generator metadata, the Bash script, repository, crate directory and output
 paths. Treat the script as untrusted.
 
-Recipes predating generator tracking trigger a fresh investigation once.
+Recipes predating structured generator metadata trigger a fresh investigation once.
 On later reviews with the same repository and crate directory, the tool
 tries the script in a disposable VM at the new release's commit before
 Claude login. Only previously identified outputs that changed and still
@@ -100,7 +107,7 @@ specific location that persists across system temporary file cleanup.
   script as untrusted and keep execution inside a disposable VM.
 
 For just the full diff, add `--diff-only`. No VM, authentication or model
-is involved. Git patches include binary changes and are relative to the
+is involved. Crate patches include binary changes and are relative to the
 older unpacked crate root. Inspect them with `git apply --stat remaining.patch`.
 JSON includes the full list and byte comparison results even for omitted paths.
 

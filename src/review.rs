@@ -32,7 +32,27 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeneratorInput {
+    pub name: String,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    InRepo,
+    External,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Generator {
+    pub version: Option<String>,
+    pub repository: Option<String>,
+    pub directory: Option<String>,
+    pub source_kind: Option<SourceKind>,
+    #[serde(default)]
+    pub inputs: Vec<GeneratorInput>,
     pub name: String,
     pub details: String,
     pub outputs: Vec<String>,
@@ -312,6 +332,101 @@ impl Report<'_> {
         matches!(self.finding.outcome, Outcome::Failed | Outcome::Partial)
             || self.matched != self.generated
     }
+    fn print_generators(&self, verbose: bool) {
+        println!("\nGenerators");
+        if self.cached_recipe {
+            println!("  Cached metadata may be stale. Use --no-cache to rediscover inputs.");
+        }
+        for output in &self.unmapped_outputs {
+            println!("  Unknown generator for {}", line(output));
+        }
+        for g in &self.finding.generators {
+            let count = g.outputs.len();
+            let name = versioned(&g.name, g.version.as_deref());
+            println!(
+                "\n  {name:<42} {count} output{}",
+                if count == 1 { "" } else { "s" }
+            );
+            match g.source_kind {
+                Some(SourceKind::InRepo) => {
+                    let dir = g
+                        .directory
+                        .as_deref()
+                        .map(|d| format!(" ({})", line(d)))
+                        .unwrap_or_default();
+                    println!("    Source   in-repository{dir}");
+                }
+                Some(SourceKind::External) => {
+                    println!(
+                        "    Source   {}",
+                        line(g.repository.as_deref().unwrap_or("external"))
+                    );
+                    println!("    ⚠ External generator changes not verified");
+                }
+                _ => println!("    Source   unknown"),
+            }
+            for input in &g.inputs {
+                println!(
+                    "    Input    {}",
+                    versioned(&input.name, input.version.as_deref())
+                );
+            }
+            if g.paths.is_empty() {
+                println!("    No upstream paths identified");
+            }
+            if verbose {
+                println!("    {}", safe_text(&g.details));
+                for path in &g.paths {
+                    println!("    {}  {}", line(&path.role), line(&path.path));
+                }
+            }
+        }
+        let paths: Vec<_> = self
+            .finding
+            .generators
+            .iter()
+            .flat_map(|g| &g.paths)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let Some(comparison) = &self.generator_comparison else {
+            println!("\nGenerator changes unknown for identified upstream paths");
+            return;
+        };
+        let count = comparison.changes.len();
+        if count == 0 {
+            println!("\nNo changes in identified upstream paths");
+            return;
+        }
+        println!(
+            "\nGenerator changes ({count} file{})",
+            if count == 1 { "" } else { "s" }
+        );
+        let width = comparison
+            .changes
+            .iter()
+            .map(|c| c.path.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(72);
+        for change in &comparison.changes {
+            let roles = paths
+                .iter()
+                .filter(|p| Path::new(&change.path).starts_with(&p.path))
+                .map(|p| line(&p.role))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "  {}  {:width$}  {roles}",
+                line(&change.kind),
+                line(&change.path)
+            );
+        }
+    }
+
     pub fn print(&self, verbose: bool) {
         println!("\n{}  {} → {}\n", self.name, self.old, self.new);
         let agent = &self.finding;
@@ -357,49 +472,7 @@ impl Report<'_> {
             }
         }
         if self.generated > 0 {
-            println!("\nGenerator review (identified paths only)");
-            if self.cached_recipe {
-                println!(
-                    "Cached paths and details may be stale. Use --no-cache to rediscover inputs."
-                );
-            }
-            for output in &self.unmapped_outputs {
-                println!("  Unknown generator for {}", safe_text(output));
-            }
-            for generator in &agent.generators {
-                println!(
-                    "{} ({} outputs)  {}",
-                    safe_text(&generator.name),
-                    generator.outputs.len(),
-                    safe_text(&generator.details)
-                );
-                if generator.paths.is_empty() {
-                    println!("  Unknown — no upstream paths identified");
-                }
-                for entry in &generator.paths {
-                    let role = safe_text(&entry.role);
-                    let path = safe_text(&entry.path);
-                    let Some(comparison) = &self.generator_comparison else {
-                        println!("  {role}  {path}  (unknown)");
-                        continue;
-                    };
-                    let mut changes = comparison
-                        .changes
-                        .iter()
-                        .filter(|c| Path::new(&c.path).starts_with(&entry.path))
-                        .peekable();
-                    if changes.peek().is_none() {
-                        println!("  {role}  {path}  (unchanged)");
-                    }
-                    for change in changes {
-                        println!(
-                            "  {role}  {}  {}",
-                            safe_text(&change.kind),
-                            safe_text(&change.path)
-                        );
-                    }
-                }
-            }
+            self.print_generators(verbose);
         }
         if verbose {
             if !matches!(
@@ -448,6 +521,17 @@ impl Report<'_> {
                 _ => println!("  [{:?}]", f.status),
             }
         }
+    }
+}
+
+fn line(text: &str) -> String {
+    safe_text(text).replace(['\n', '\t'], " ")
+}
+
+fn versioned(name: &str, version: Option<&str>) -> String {
+    match version {
+        Some(v) => format!("{} {}", line(name), line(v)),
+        None => line(name),
     }
 }
 

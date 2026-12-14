@@ -26,10 +26,18 @@ outputs as a substitute for generation.
 4. Write ./plan.json as one JSON object with exactly these fields:
    {"outcome":"complete","summary":"what was found or missing",
     "generated":["src/example.rs"],"unreproduced":[],"uncertain":[],
-    "generators":[{"name":"bindings tool","details":"version, repository, flags, evidence and gaps",
+    "generators":[{"name":"bindings-tool","version":"1.0","source_kind":"in_repo",
+      "repository":null,"directory":"tools/bindgen",
+      "inputs":[{"name":"Unicode","version":"18.0.0"}],
+      "details":"commands, flags, evidence and gaps",
       "outputs":["src/example.rs"],"paths":[{"role":"source","path":"tools/bindgen/src"}]}],
     "evidence":"specific documentation, paths, lines, checkout justification"}
-   Describe each generator, including external tools and versions in details.
+   Use a short tool name without version or commentary. source_kind is
+   in_repo, external or unknown. Include the repository URL for external
+   tools and the repo-relative tool directory for local generators. Record
+   named inputs and their versions when identifiable. Use null for unknown
+   versions, directory or repository and [] for unknown inputs. Keep all
+   explanations in details. Never infer versions from an unpinned dependency.
    Map outputs to generated or unreproduced paths. Identify upstream tracked
    files or focused directories relative to repo root (no trailing slash),
    including those outside the crate. Roles: source, input, template,

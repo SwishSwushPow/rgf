@@ -16,7 +16,8 @@ struct Recipe {
     repository: String,
     path_in_vcs: String,
     generated: Vec<String>,
-    // Legacy recipes lack generator discovery. Reinvestigate once on upgrade.
+    // Reinvestigate recipes that predate structured generator metadata.
+    structured_metadata: bool,
     generators: Vec<review::Generator>,
     command: String,
 }
@@ -43,7 +44,8 @@ fn location(args: &Args, r: &Request) -> Option<PathBuf> {
 
 fn load(path: &Path, r: &Request) -> Option<Finding> {
     let mut recipe: Recipe = review::read_json(path).ok()?;
-    if &recipe.repository != r.source.repository.as_ref()?
+    if !recipe.structured_metadata
+        || &recipe.repository != r.source.repository.as_ref()?
         || recipe.path_in_vcs != r.source.path_in_vcs
         || recipe.command.trim().is_empty()
     {
@@ -82,6 +84,7 @@ fn save(path: &Path, report: &Report) -> Result<()> {
     serde_json::to_writer(
         &file,
         &Recipe {
+            structured_metadata: true,
             repository: report.source.repository.clone().unwrap(),
             path_in_vcs: report.source.path_in_vcs.clone(),
             generated: report.finding.generated.clone(),

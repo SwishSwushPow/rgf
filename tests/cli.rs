@@ -619,7 +619,7 @@ fi"#,
 if [ "$1" = auth ]; then exit; fi
 echo agent >> "$FIXTURE/calls"
 mkdir repo
-echo '{"outcome":"complete","summary":"generated","generators":[{"name":"tool","details":"local","paths":[{"role":"source","path":"tool"}],"outputs":["generated.rs"]}],"generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
+echo '{"outcome":"complete","summary":"generated","generators":[{"name":"tool","version":"2","source_kind":"external","repository":"https://example.org/tool","inputs":[{"name":"Unicode","version":"18"}],"details":"local","paths":[{"role":"source","path":"tool"}],"outputs":["generated.rs"]}],"generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
 echo 'jq -jr .new ../request.json > generated.rs' > generate.sh"#,
     );
     script(
@@ -647,6 +647,7 @@ esac"#,
         let r = report(d, cli(d).arg(version).args(extra), 0);
         assert_eq!(r["matched"], 1);
         assert_eq!(r["finding"]["generators"][0]["name"], "tool");
+        assert_eq!(r["finding"]["generators"][0]["inputs"][0]["version"], "18");
         assert_eq!(r["generator_comparison"]["changes"], json!([]));
         assert!(r["manual"].as_u64().unwrap() > 0);
     };
@@ -655,7 +656,10 @@ esac"#,
     let path = d.join("cache/rgf/v1/demo.json");
     let original = fs::read_to_string(&path).unwrap();
     let mut legacy: Value = serde_json::from_str(&original).unwrap();
-    legacy.as_object_mut().unwrap().remove("generators");
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("structured_metadata");
     fs::write(&path, legacy.to_string()).unwrap();
     run("2.0.0", &[]);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
@@ -799,5 +803,62 @@ echo upstream > "$2/generator.patch"
             fs::read_to_string(d.join("generator.patch")).unwrap(),
             "upstream\n"
         );
+    }
+}
+
+#[test]
+fn concise_generator_summary_and_automatic_patch() {
+    let dir = registry(true);
+    let d = dir.path();
+    let mut finding: Value = serde_json::from_str(RESULT).unwrap();
+    finding["generators"] = json!([
+        {"name":"builder","source_kind":"in_repo","directory":"tools","details":"long explanation",
+         "outputs":["generated.rs"],"paths":[{"role":"source","path":"tools"}]},
+        {"name":"external-tool","source_kind":"external","version":"1.2","repository":"https://example.org/tool",
+         "inputs":[{"name":"Unicode","version":"18"}],"details":"external notes",
+         "outputs":["added","missing"],"paths":[{"role":"instructions","path":"tools/build"}]}
+    ]);
+    write_backend(
+        d,
+        &format!(
+            r#"
+echo '{finding}' > "$2/result.json"
+echo '[{{"kind":"M","path":"tools/build"}}]' > "$2/generator-changes.json"
+echo upstream > "$2/generator.patch"
+"#
+        ),
+    );
+    for verbose in [false, true] {
+        let mut cmd = cli(d);
+        cmd.env("TMPDIR", d).args(["2.0.0", "--backend", "./agent"]);
+        if verbose {
+            cmd.arg("--verbose");
+        }
+        let result = cmd.output().unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(stdout.contains("long explanation"), verbose);
+        assert!(stdout.contains("in-repository (tools)"));
+        assert!(stdout.contains("external-tool 1.2"));
+        assert!(stdout.contains("Unicode 18"));
+        assert!(stdout.contains("External generator changes not verified"));
+        assert!(stdout.contains("1 output\n"));
+        assert!(stdout.contains("2 outputs\n"));
+        assert!(stdout.contains("Generator changes (1 file)"));
+        assert!(stdout.contains("tools/build  instructions, source"));
+        if !verbose {
+            assert_eq!(stdout.matches("tools/build").count(), 1);
+        }
+        let (_, commands) = stdout.split_once("Review generator changes\n").unwrap();
+        let (command, _) = commands
+            .split_once("Review remaining crate changes")
+            .unwrap();
+        let read = Command::new("bash")
+            .arg("-c")
+            .arg(format!("less() {{ cat; }}\n{command}"))
+            .output()
+            .unwrap();
+        assert!(read.status.success());
+        assert_eq!(read.stdout, b"upstream\n");
     }
 }
