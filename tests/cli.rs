@@ -10,15 +10,29 @@ fn script(path: &Path, body: &str) {
 }
 
 fn fixture() -> tempfile::TempDir {
+    registry(false)
+}
+
+fn registry(with_vcs: bool) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let mut index = String::new();
-    for (v, extra) in [("1.0.0", "deleted"), ("2.0.0", "added")] {
+    let mut releases = vec![("1.0.0", "deleted"), ("2.0.0", "added")];
+    if with_vcs {
+        releases.push(("3.0.0", "added"));
+    }
+    for (v, extra) in releases {
+        let vcs = match (with_vcs, v) {
+            (false, _) => "{}",
+            (true, "3.0.0") => r#"{"git":{"sha1":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}"#,
+            _ => r#"{"git":{"sha1":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+        };
         let mut archive = tar::Builder::new(GzEncoder::new(vec![], Compression::fast()));
         for (path, data) in [
             (
                 "Cargo.toml",
                 "[package]\nrepository='https://example.org/repo'",
             ),
+            (".cargo_vcs_info.json", vcs),
             (extra, "file"),
             ("generated.rs", v),
             ("other file", v),
@@ -55,6 +69,7 @@ fn fixture() -> tempfile::TempDir {
 fn cli(d: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_review-generated-files"));
     cmd.current_dir(d)
+        .env("XDG_CACHE_HOME", d.join("cache"))
         .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
         .args(["demo", "1.0.0", "--json", "out.json", "--diff", "out.patch"]);
     cmd
@@ -564,4 +579,71 @@ echo '{"outcome":"none","summary":"custom agent","generated":[],"uncertain":[],"
             assert_eq!(r["finding"]["outcome"], "failed");
         }
     }
+}
+
+#[test]
+fn cached_script_skips_claude_only_after_byte_verification() {
+    let dir = registry(true);
+    let d = dir.path();
+    script(
+        &d.join("sendit"),
+        r#"
+if [ "$1" = --version ]; then echo 'sendit 0.12.0'; exit; fi
+if [ "$3" = ssh ]; then
+    export FIXTURE=$PWD
+    cd "$2"
+    exec bash ./run.sh "$2/../output"
+fi"#,
+    );
+    script(
+        &d.join("claude"),
+        r#"
+if [ "$1" = auth ]; then exit; fi
+echo agent >> "$FIXTURE/calls"
+mkdir repo
+echo '{"outcome":"complete","summary":"generated","generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
+echo 'jq -jr .new ../request.json > generated.rs' > generate.sh"#,
+    );
+    script(
+        &d.join("git"),
+        r#"
+case "$*" in
+    "init -q repo") mkdir repo; echo replay >> "$FIXTURE/calls" ;;
+    "-C repo checkout -q --detach "*) echo "$6" > repo/revision ;;
+    "-C repo rev-parse --verify HEAD")
+        if test -f repo/revision; then cat repo/revision; else jq -r .source.commit request.json; fi ;;
+    "-C repo "*) ;;
+    *) exec /usr/bin/git "$@" ;;
+esac"#,
+    );
+    // The guest uses GNU realpath. These fixture paths contain no links.
+    script(
+        &d.join("realpath"),
+        r#"
+case "$2" in
+    /*) echo "${2%/}" ;;
+    *) echo "$PWD/$2" ;;
+esac"#,
+    );
+    let run = |version: &str, extra: &[&str]| {
+        let r = report(d, cli(d).arg(version).args(extra), 0);
+        assert_eq!(r["matched"], 1);
+        assert!(r["manual"].as_u64().unwrap() > 0);
+    };
+    run("2.0.0", &[]);
+    run("3.0.0", &[]);
+    let path = d.join("cache/rgf/v1/demo.json");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        original.replace("jq -jr .new ../request.json", "printf stale"),
+    )
+    .unwrap();
+    run("3.0.0", &[]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    run("3.0.0", &["--no-cache"]);
+    assert_eq!(
+        fs::read_to_string(d.join("calls")).unwrap(),
+        "agent\nreplay\nreplay\nagent\nagent\n"
+    );
 }

@@ -1,4 +1,5 @@
 mod backend;
+mod cache;
 mod package;
 mod patch;
 mod review;
@@ -33,6 +34,9 @@ struct Args {
     /// Show backend logs, the agent response, evidence and generation commands
     #[arg(short, long)]
     verbose: bool,
+    /// Skip reading and updating the generation script cache
+    #[arg(long)]
+    no_cache: bool,
     /// Save the returned generation script for inspection (new file only)
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
     save_script: Option<PathBuf>,
@@ -136,8 +140,7 @@ fn main() -> Result<ExitCode> {
         review::build(&request, &b, finding, tmp.path())?
     } else {
         eprintln!("Checking {} changed files…", request.changes.len());
-        let result = backend::execute(&args, &request, tmp.path())
-            .and_then(|_| review::collect(&request, &b, &tmp.path().join("output")));
+        let result = cache::check(&args, &request, &b, tmp.path());
         match result {
             Ok(report) => report,
             Err(e) => review::build(

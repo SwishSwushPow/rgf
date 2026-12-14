@@ -211,9 +211,25 @@ fn host_program(name: &Path, state: &Path) -> Result<std::path::PathBuf> {
     Ok(program)
 }
 
-pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
+pub fn install_handler() -> Result<()> {
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))?;
+    Ok(())
+}
+
+pub enum Attempt {
+    Finished,
+    ReplayFailed,
+}
+
+pub fn execute(
+    args: &Args,
+    request: &Request,
+    root: &Path,
+    replay: Option<&crate::review::Finding>,
+    budget: &mut Duration,
+) -> Result<Attempt> {
     let root = root.canonicalize()?;
+
     let input = root.join("input");
     let output = root.join("output");
     let state = root.join("state");
@@ -221,7 +237,15 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
         fs::create_dir(dir)?;
     }
     let program = host_program(&args.backend, &state)?;
-    let agent = if args.agent == Path::new("claude") {
+    let agent = if let Some(plan) = replay {
+        fs::write(input.join("cached.sh"), &plan.command)?;
+        let json = serde_json::json!({
+            "outcome": plan.outcome, "summary": plan.summary, "evidence": plan.evidence,
+            "generated": plan.generated, "uncertain": [], "unreproduced": [],
+        });
+        fs::write(input.join("cached.json"), serde_json::to_vec(&json)?)?;
+        include_bytes!("../guest/replay.sh").to_vec()
+    } else if args.agent == Path::new("claude") {
         CLAUDE.to_vec()
     } else {
         fs::read(&args.agent).with_context(|| format!("reading agent script {:?}", args.agent))?
@@ -245,7 +269,14 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
             .env("RGF_STATE", &state);
         cmd
     };
-    let deadline = Instant::now() + Duration::from_secs(args.timeout);
+
+    let start = Instant::now();
+    let deadline = start
+        + if replay.is_some() {
+            *budget / 2
+        } else {
+            *budget
+        };
     let work = |action, label| {
         logged_run(
             &mut command(action),
@@ -262,6 +293,7 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
         work("run", "Investigating and regenerating files…").context("guest review failed")
     })();
 
+    *budget = budget.saturating_sub(start.elapsed());
     // Cleanup gets independent time budgets even on interrupted or failed starts.
     eprintln!("Cleaning up review environment…");
     let cleanup = |phase| {
@@ -287,7 +319,10 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
         )
     }
     eprintln!("✓ Review environment cleaned up");
-    result
+    if replay.is_some() && result.is_err() && !INTERRUPTED.load(Ordering::Relaxed) {
+        return Ok(Attempt::ReplayFailed);
+    }
+    result.map(|_| Attempt::Finished)
 }
 
 #[cfg(test)]

@@ -24,6 +24,27 @@ A noninteractive run needs authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
+## Reusing generation scripts
+
+With the bundled sendit backend and Claude agent, a complete investigation
+that reproduces every candidate byte for byte saves one recipe per crate in
+`$XDG_CACHE_HOME/rgf/v1/<crate>.json` (default `~/.cache/rgf/v1/`). This
+requires an HTTPS repository and a clean checkout at the recorded commit.
+The recipe contains the Bash script, repository, crate directory and output
+paths. Treat the script as untrusted.
+
+On later reviews with the same repository and crate directory, the tool
+tries the script in a disposable VM at the new release's commit before
+Claude login. Only previously identified outputs that changed and still
+exist are candidates. If at least one qualifies and all match byte for byte,
+Claude is skipped. **New output paths stay in the manual diff.** Use
+`--no-cache` to investigate from scratch without reading or updating the
+cache. Delete the crate's JSON file to let the next review learn a new recipe.
+
+Replay gets up to half the total timeout. If it fails or any output differs,
+the agent starts in a fresh VM with the remaining time. Interrupts and VM
+cleanup failures stop the review.
+
 ## Reviewing changes
 
 The report lists byte-identical generated files separately from the paths

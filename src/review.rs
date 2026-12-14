@@ -142,7 +142,7 @@ pub struct Report<'a> {
     pub files: Vec<FileResult<'a>>,
 }
 
-// Backends return a flat directory. Never follow links or block on special files.
+// Never follow links or block on special files.
 fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     let f = match OpenOptions::new()
         .read(true)
@@ -159,15 +159,20 @@ fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let limit = 8 * 1024 * 1024;
+    let data = read_file(path, limit)?
+        .with_context(|| format!("missing {}", path.file_name().unwrap().to_string_lossy()))?;
+    ensure!(data.len() <= limit as usize, "oversized JSON file");
+    Ok(serde_json::from_slice(&data)?)
+}
+
 pub fn collect<'a>(r: &'a Request, new: &Files, out: &Path) -> Result<Report<'a>> {
     ensure!(
         fs::symlink_metadata(out)?.is_dir(),
         "invalid output directory"
     );
-    let limit = 8 * 1024 * 1024;
-    let data = read_file(&out.join("result.json"), limit)?.context("missing result.json")?;
-    ensure!(data.len() <= limit as usize, "oversized agent report");
-    let finding: Finding = serde_json::from_slice(&data).context("invalid result.json")?;
+    let finding: Finding = read_json(&out.join("result.json")).context("invalid result.json")?;
     finding.validate(r)?;
     build(r, new, finding, out)
 }
