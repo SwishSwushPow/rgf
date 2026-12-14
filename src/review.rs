@@ -238,7 +238,7 @@ impl Report<'_> {
         matches!(self.finding.outcome, Outcome::Failed | Outcome::Partial)
             || self.matched != self.generated
     }
-    pub fn print(&self, verbose: bool, show_generated: bool) {
+    pub fn print(&self, verbose: bool) {
         println!("\n{}  {} → {}\n", self.name, self.old, self.new);
         let agent = &self.finding;
         if let Some(rev) = &agent.revision {
@@ -295,11 +295,13 @@ impl Report<'_> {
                 }
             }
         }
-        if show_generated && self.matched > 0 {
-            println!("\nReproduced files");
+        if self.matched > 0 {
+            println!("\nGenerated files (byte-identical)");
             self.print_files(true);
         }
-        if self.changed == 1 && self.manual == 1 {
+        if self.changed > 0 && self.manual == 0 {
+            println!("\nNo files require manual review.");
+        } else if self.changed == 1 {
             println!("\n1 file requires manual review");
             self.print_files(false);
         } else if self.changed > 0 {

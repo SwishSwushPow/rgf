@@ -2,7 +2,7 @@ use crate::{Args, review::Request};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{self, IsTerminal, Read, Seek, SeekFrom},
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -13,7 +13,76 @@ use std::{
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
-fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -> Result<()> {
+fn elapsed_time(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    if minutes < 60 {
+        format!("{minutes:02}:{seconds:02}")
+    } else {
+        format!("{}:{:02}:{seconds:02}", minutes / 60, minutes % 60)
+    }
+}
+
+// Only redraw when the child is quiet and stderr is an interactive terminal.
+// Finish the line even when a command fails or times out.
+struct Progress {
+    label: &'static str,
+    started: Instant,
+    live: bool,
+    last: u64,
+}
+
+impl Progress {
+    fn new(label: &'static str, verbose: bool) -> Self {
+        let live = !verbose
+            && io::stderr().is_terminal()
+            && std::env::var("TERM").as_deref() != Ok("dumb");
+        if live {
+            eprint!("{label}  00:00");
+        } else {
+            eprintln!("{label}");
+        }
+        Self {
+            label,
+            started: Instant::now(),
+            live,
+            last: 0,
+        }
+    }
+
+    fn tick(&mut self) {
+        let secs = self.started.elapsed().as_secs();
+        if self.live && secs != self.last {
+            eprint!("\r{}  {}", self.label, elapsed_time(secs));
+            self.last = secs;
+        }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.live {
+            self.tick();
+            eprintln!();
+        } else {
+            eprintln!(
+                "  Elapsed  {}",
+                elapsed_time(self.started.elapsed().as_secs())
+            );
+        }
+    }
+}
+
+enum Phase {
+    Version,
+    Login,
+    Work(Progress),
+    Cleanup,
+}
+
+fn run(cmd: &mut Command, deadline: Instant, mut phase: Phase) -> Result<()> {
+    let interactive = matches!(phase, Phase::Login);
+    let cleanup = matches!(phase, Phase::Cleanup);
     ensure!(
         cleanup || !INTERRUPTED.load(Ordering::Relaxed),
         "review interrupted"
@@ -33,13 +102,9 @@ fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {program:?}"))?;
-    let started = Instant::now();
-    let mut next_update = 15;
     loop {
-        let elapsed = started.elapsed().as_secs();
-        if !interactive && elapsed >= next_update {
-            eprintln!("  Still working… {elapsed}s elapsed");
-            next_update = elapsed + 15;
+        if let Phase::Work(progress) = &mut phase {
+            progress.tick();
         }
         if let Some(status) = child.try_wait()? {
             ensure!(status.success(), "{program:?} exited with {status}");
@@ -83,13 +148,13 @@ fn run(cmd: &mut Command, deadline: Instant, interactive: bool, cleanup: bool) -
 
 // Login uses the real terminal. Other backend commands are quiet unless
 // requested, with a short diagnostic retained on failure.
-fn logged_run(cmd: &mut Command, deadline: Instant, verbose: bool, cleanup: bool) -> Result<()> {
+fn logged_run(cmd: &mut Command, deadline: Instant, verbose: bool, phase: Phase) -> Result<()> {
     if verbose {
-        return run(cmd, deadline, false, cleanup);
+        return run(cmd, deadline, phase);
     }
     let mut log = tempfile::tempfile()?;
     cmd.stdout(Stdio::null()).stderr(log.try_clone()?);
-    if let Err(e) = run(cmd, deadline, false, cleanup) {
+    if let Err(e) = run(cmd, deadline, phase) {
         let size = log.metadata()?.len();
         log.seek(SeekFrom::Start(size.saturating_sub(512)))?;
         let mut tail = Vec::new();
@@ -114,14 +179,13 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
     )?;
     let deadline = Instant::now() + Duration::from_secs(args.timeout);
     if let Some(program) = &args.backend {
-        eprintln!("Running review backend…");
         return logged_run(
             Command::new(program)
                 .arg(input.join("request.json"))
                 .arg(output),
             deadline,
             args.verbose,
-            false,
+            Phase::Work(Progress::new("Running review backend…", args.verbose)),
         );
     }
     fs::write(input.join("run.sh"), include_str!("../guest/run.sh"))?;
@@ -133,15 +197,13 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
 }
 
 fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result<()> {
-    use std::io::{self, IsTerminal};
     let version = tempfile::NamedTempFile::new()?;
     run(
         Command::new("sendit")
             .arg("--version")
             .stdout(version.reopen()?),
         deadline,
-        false,
-        false,
+        Phase::Version,
     )
     .context("checking sendit 0.12.0")?;
     ensure!(
@@ -158,7 +220,6 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
         output.to_str().context("non-UTF8 temporary directory")?
     );
     let result = (|| -> Result<()> {
-        eprintln!("Starting disposable sendit VM…");
         logged_run(
             vm().args([
                 "run",
@@ -174,7 +235,10 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
             ]),
             deadline,
             args.verbose,
-            false,
+            Phase::Work(Progress::new(
+                "Starting disposable sendit VM…",
+                args.verbose,
+            )),
         )
         .context("booting sendit")?;
         let interactive =
@@ -183,17 +247,18 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
             run(
                 vm().args(["ssh", "bash", "./run.sh", "/mnt/result", "login"]),
                 deadline,
-                true,
-                false,
+                Phase::Login,
             )
             .context("Claude login in guest failed")?;
         }
-        eprintln!("Investigating and regenerating files in the VM…");
         logged_run(
             vm().args(["ssh", "bash", "./run.sh", "/mnt/result"]),
             deadline,
             args.verbose,
-            false,
+            Phase::Work(Progress::new(
+                "Investigating and regenerating files in the VM…",
+                args.verbose,
+            )),
         )
         .context("guest review failed")
     })();
@@ -206,7 +271,7 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
             cmd,
             Instant::now() + Duration::from_secs(60),
             args.verbose,
-            true,
+            Phase::Cleanup,
         )
     };
     let stop = cleanup(vm().arg("stop"));
@@ -219,4 +284,21 @@ fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result
     }
     eprintln!("✓ VM cleaned up");
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn elapsed_time_rolls_over_at_minutes_and_hours() {
+        for (seconds, shown) in [
+            (0, "00:00"),
+            (59, "00:59"),
+            (60, "01:00"),
+            (3599, "59:59"),
+            (3600, "1:00:00"),
+            (3661, "1:01:01"),
+        ] {
+            assert_eq!(super::elapsed_time(seconds), shown);
+        }
+    }
 }

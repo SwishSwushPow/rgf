@@ -318,12 +318,19 @@ printf '2.0.0' > "$2/3"
     assert!(quiet.contains("5 of 6 files require manual review"));
     assert!(quiet.contains("WARNING"));
     assert!(quiet.contains("other file"));
-    assert!(!quiet.contains("generated.rs"));
+    let (generated, manual) = quiet
+        .split_once("5 of 6 files require manual review")
+        .unwrap();
+    assert!(generated.contains("Generated files (byte-identical)"));
+    assert!(generated.contains("generated.rs"));
+    assert!(!manual.contains("generated.rs"));
     assert!(!quiet.contains("agent transcript"));
     assert!(!quiet.contains("specific evidence"));
     assert!(!quiet.contains("echo example"));
     assert!(!progress.contains("agent stderr"));
     assert!(progress.contains("Running review backend"));
+    assert_eq!(progress.matches("Elapsed").count(), 1);
+    assert!(!progress.contains(['\r', '\x1b']));
     assert!(quiet.trim_end().ends_with("less < 'out.patch'"));
     let saved = d.join("generation.sh");
     assert_eq!(fs::read_to_string(&saved).unwrap(), result["command"]);

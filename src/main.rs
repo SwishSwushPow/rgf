@@ -24,8 +24,8 @@ struct Args {
     /// Show backend logs, the agent response, evidence and generation commands
     #[arg(short, long)]
     verbose: bool,
-    /// List successfully reproduced files as well as manual changes
-    #[arg(long)]
+    // Accepted for compatibility with earlier invocations.
+    #[arg(long, hide = true)]
     show_generated: bool,
     /// Save the returned generation script for inspection (new file only)
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
@@ -137,7 +137,7 @@ fn main() -> Result<ExitCode> {
             )?,
         }
     };
-    report.print(args.verbose, args.show_generated);
+    report.print(args.verbose);
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_vec_pretty(&report)?)?;
     }

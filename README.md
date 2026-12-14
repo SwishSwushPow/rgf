@@ -26,10 +26,14 @@ login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
 ## Reviewing changes
 
-The default report shows the checkout, match counts and paths left to review.
-`A`, `M` and `D` mean added, modified and deleted. Progress goes to stderr,
-including elapsed time every 15 seconds during long backend commands. Login
-prompts, warnings and failure summaries remain visible.
+The report lists byte-identical generated files separately from the paths
+left to review. Only the latter appear in the patch. `A`, `M` and `D` mean
+added, modified and deleted. The old `--show-generated` flag is still accepted.
+
+Progress goes to stderr. In a terminal, each timed step updates in place
+once per second (`MM:SS`, or `H:MM:SS` after an hour). Redirected output
+and verbose mode print each duration once when the step ends. Login prompts,
+warnings and failure summaries remain visible.
 
 If manual changes remain, copy the last command to read the filtered patch
 in `less`. Press `q` to exit. With the example above the command is
@@ -42,8 +46,6 @@ Without `--diff`, a unique patch in the system temporary directory survives
 VM cleanup. You can delete this file when done. Use `--diff PATH` for a
 specific location that persists across system temporary file cleanup.
 
-- `--show-generated` lists byte-identical files separately. The patch still
-  excludes them.
 - `--verbose` or `-v` shows backend logs, Claude's response, the investigation
   summary, evidence and generation commands.
 - `--save-script generate.sh` saves the returned script verbatim for inspection
