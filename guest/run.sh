@@ -16,6 +16,14 @@ if [[ -n "$revision" ]] && ! git -C repo diff --quiet HEAD --; then
         .summary += "; tracked checkout edits detected before generation"' plan.json > dirty.json
     mv dirty.json plan.json
 fi
+if jq -e 'any(.generators[]?.paths[]?; true)' plan.json >/dev/null; then
+    if bash "$input/compare.sh" "$request" "$revision"; then
+        cp generator.patch "$output/generator.patch"
+        cp changes.json "$output/generator-changes.json"
+    else
+        echo "Generator comparison unavailable for these revisions or paths" >&2
+    fi
+fi
 : > command.txt
 if jq -e '.outcome != "failed" and (.generated | length > 0)' plan.json >/dev/null; then
     test -n "$revision"

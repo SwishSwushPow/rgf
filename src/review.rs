@@ -15,6 +15,7 @@ pub struct Request<'a> {
     pub name: &'a str,
     pub old: &'a str,
     pub new: &'a str,
+    pub old_source: Source,
     pub source: Source,
     pub changes: Vec<Change>,
 }
@@ -30,6 +31,19 @@ pub enum Outcome {
     Skipped,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Generator {
+    pub name: String,
+    pub details: String,
+    pub outputs: Vec<String>,
+    pub paths: Vec<GeneratorPath>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeneratorPath {
+    pub role: String,
+    pub path: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
@@ -41,6 +55,8 @@ pub struct Finding {
     pub unreproduced: Vec<String>,
     pub uncertain: Vec<String>,
     pub evidence: String,
+    #[serde(default)]
+    pub generators: Vec<Generator>,
     pub command: String,
 }
 
@@ -53,6 +69,7 @@ impl Finding {
             generated: vec![],
             uncertain: vec![],
             unreproduced: vec![],
+            generators: vec![],
             command: String::new(),
             evidence: String::new(),
         }
@@ -130,6 +147,7 @@ pub struct Report<'a> {
     pub name: &'a str,
     pub old: &'a str,
     pub new: &'a str,
+    pub old_source: &'a Source,
     pub source: &'a Source,
     pub warning: Option<&'static str>,
     pub finding: Finding,
@@ -222,6 +240,7 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
         name: r.name,
         old: r.old,
         new: r.new,
+        old_source: &r.old_source,
         source: &r.source,
         warning,
         generated: generated.len() + unreproduced.len(),

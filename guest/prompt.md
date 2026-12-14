@@ -26,8 +26,17 @@ outputs as a substitute for generation.
 4. Write ./plan.json as one JSON object with exactly these fields:
    {"outcome":"complete","summary":"what was found or missing",
     "generated":["src/example.rs"],"unreproduced":[],"uncertain":[],
+    "generators":[{"name":"bindings tool","details":"version, repository, flags, evidence and gaps",
+      "outputs":["src/example.rs"],"paths":[{"role":"source","path":"tools/bindgen/src"}]}],
     "evidence":"specific documentation, paths, lines, checkout justification"}
-   Use package-relative changed paths exactly as listed in request.json, no
+   Describe each generator, including external tools and versions in details.
+   Map outputs to generated or unreproduced paths. Identify upstream tracked
+   files or focused directories relative to repo root (no trailing slash),
+   including those outside the crate. Roles: source, input, template,
+   configuration, dependency (including lockfiles), instructions. Avoid output
+   directories. Use [] for unknown paths or generators. Leave origin configured
+   for fetching the old commit. Do not claim paths are exhaustive.
+   For outputs and candidate lists use package-relative changed paths exactly as listed in request.json, no
    globs or deleted files. For many files generate this JSON programmatically.
    Use complete for one or more generated paths with no uncertainty, none
    for evidence that no changes require generation, partial for unresolved

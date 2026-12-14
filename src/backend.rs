@@ -241,7 +241,7 @@ pub fn execute(
         fs::write(input.join("cached.sh"), &plan.command)?;
         let json = serde_json::json!({
             "outcome": plan.outcome, "summary": plan.summary, "evidence": plan.evidence,
-            "generated": plan.generated, "uncertain": [], "unreproduced": [],
+            "generators": plan.generators, "generated": plan.generated, "uncertain": [], "unreproduced": [],
         });
         fs::write(input.join("cached.json"), serde_json::to_vec(&json)?)?;
         include_bytes!("../guest/replay.sh").to_vec()
@@ -253,6 +253,10 @@ pub fn execute(
     let login = declares(agent.as_slice(), b"# rgf: login-v1")?;
     let manifest = input.join("request.json");
     fs::write(&manifest, serde_json::to_vec_pretty(request)?)?;
+    fs::write(
+        input.join("compare.sh"),
+        include_str!("../guest/compare.sh"),
+    )?;
     fs::write(input.join("run.sh"), include_str!("../guest/run.sh"))?;
     fs::write(input.join("prompt.md"), include_str!("../guest/prompt.md"))?;
     fs::write(input.join("plan.jq"), include_str!("../guest/plan.jq"))?;

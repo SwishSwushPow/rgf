@@ -165,6 +165,7 @@ fn main() -> Result<ExitCode> {
         name,
         old,
         new,
+        old_source: package::source(&a),
         source: package::source(&b),
         changes: package::changes(&a, &b),
     };

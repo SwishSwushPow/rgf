@@ -16,6 +16,8 @@ struct Recipe {
     repository: String,
     path_in_vcs: String,
     generated: Vec<String>,
+    #[serde(default)]
+    generators: Vec<review::Generator>,
     command: String,
 }
 
@@ -61,6 +63,11 @@ fn load(path: &Path, r: &Request) -> Option<Finding> {
         Outcome::Complete,
         "Replayed cached script for previously identified outputs. Other changes require manual review.",
     );
+    recipe.generators.retain_mut(|g| {
+        g.outputs.retain(|p| recipe.generated.contains(p));
+        !g.outputs.is_empty()
+    });
+    plan.generators = recipe.generators;
     plan.generated = recipe.generated;
     plan.command = recipe.command;
     plan.evidence =
@@ -78,6 +85,7 @@ fn save(path: &Path, report: &Report) -> Result<()> {
             repository: report.source.repository.clone().unwrap(),
             path_in_vcs: report.source.path_in_vcs.clone(),
             generated: report.finding.generated.clone(),
+            generators: report.finding.generators.clone(),
             command: report.finding.command.clone(),
         },
     )?;
