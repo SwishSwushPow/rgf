@@ -1,0 +1,209 @@
+// End-to-end tests with small local registry, backend and sendit stand-ins.
+use flate2::{Compression, write::GzEncoder};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+fn script(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = String::new();
+    for (v, extra) in [("1.0.0", "deleted"), ("2.0.0", "added")] {
+        let mut archive = tar::Builder::new(GzEncoder::new(vec![], Compression::fast()));
+        for (path, data) in [
+            (
+                "Cargo.toml",
+                "[package]\nrepository='https://example.org/repo'",
+            ),
+            (extra, "file"),
+            ("generated.rs", v),
+            ("other file", v),
+            ("missing", v),
+            ("binary", if extra == "added" { "\0new" } else { "\0old" }),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(data.len() as u64);
+            h.set_cksum();
+            archive
+                .append_data(&mut h, format!("demo-{v}/{path}"), data.as_bytes())
+                .unwrap();
+        }
+        let bytes = archive.into_inner().unwrap().finish().unwrap();
+        let hash = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        fs::write(dir.path().join(format!("demo-{v}.crate")), bytes).unwrap();
+        index.push_str(&format!(
+            "{}\n",
+            json!({"name":"demo","vers":v,"cksum":hash})
+        ));
+    }
+    fs::write(dir.path().join("demo"), index).unwrap();
+    script(
+        &dir.path().join("curl"),
+        "for url do :; done; cat \"${url##*/}\"",
+    );
+    dir
+}
+
+fn cli(d: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_review-generated-files"));
+    cmd.current_dir(d)
+        .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+        .args(["demo", "1.0.0", "--json", "out.json", "--diff", "out.patch"]);
+    cmd
+}
+fn report(d: &Path, cmd: &mut Command, code: i32) -> Value {
+    let output = cmd.output().unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    serde_json::from_slice(&fs::read(d.join("out.json")).unwrap()).unwrap()
+}
+fn backend(d: &Path, body: &str, code: i32) -> Value {
+    script(&d.join("agent"), body);
+    report(d, cli(d).args(["2.0.0", "--backend", "./agent"]), code)
+}
+const RESULT: &str = r#"{"outcome":"partial","generated":["added","generated.rs","missing"],"uncertain":["other file"],"summary":"some missing","evidence":"docs","command":"build","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+#[test]
+fn compares_bytes_and_applies_filtered_binary_patch() {
+    let dir = fixture();
+    let d = dir.path();
+    let r = backend(
+        d,
+        &format!(
+            r#"
+test -f "$1"
+echo '{RESULT}' > "$2/result.json"
+printf file > "$2/0"
+printf '2.0.0\n' > "$2/3"
+"#
+        ),
+        2,
+    );
+    assert_eq!(r["matched"], 1);
+    assert_eq!(r["manual"], 5);
+    assert!(r["warning"].is_string());
+    let statuses = r["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| &v["status"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        statuses,
+        [
+            "matched",
+            "manual",
+            "deleted",
+            "mismatch",
+            "missing",
+            "uncertain"
+        ]
+    );
+    let old = d.join("old");
+    fs::create_dir(&old).unwrap();
+    for (path, data) in [
+        ("deleted", "file"),
+        ("other file", "1.0.0"),
+        ("generated.rs", "1.0.0"),
+        ("missing", "1.0.0"),
+        ("binary", "\0old"),
+    ] {
+        fs::write(old.join(path), data).unwrap();
+    }
+    assert!(
+        Command::new("git")
+            .current_dir(&old)
+            .args(["apply", "../out.patch"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!old.join("added").exists());
+    assert!(!old.join("deleted").exists());
+    assert_eq!(fs::read(old.join("binary")).unwrap(), b"\0new");
+    assert_eq!(fs::read(old.join("generated.rs")).unwrap(), b"2.0.0");
+}
+
+#[test]
+fn no_generation_and_no_changes_are_distinct() {
+    let dir = fixture();
+    let d = dir.path();
+    let r = backend(
+        d,
+        r#"echo '{"outcome":"none","generated":[],"uncertain":[],"summary":"nothing generated","evidence":"docs","command":""}' > "$2/result.json""#,
+        0,
+    );
+    assert_eq!(r["manual"], 6);
+    let r = report(d, cli(d).args(["1.0.0", "--backend", "./nonexistent"]), 0);
+    assert_eq!(r["finding"]["outcome"], "unchanged");
+    assert_eq!(fs::metadata(d.join("out.patch")).unwrap().len(), 0);
+}
+
+#[test]
+fn invalid_or_failed_backend_never_skips_files() {
+    let dir = fixture();
+    let d = dir.path();
+    for body in [
+        "exit 1".into(),
+        "echo garbage > \"$2/result.json\"".into(),
+        format!("echo '{RESULT}' > \"$2/result.json\"; ln -s /etc/hosts \"$2/0\""),
+        format!(
+            "echo '{}' > \"$2/result.json\"",
+            RESULT.replace("added", "deleted")
+        ),
+        format!(
+            "echo '{}' > \"$2/result.json\"",
+            RESULT.replace("added", "missing")
+        ),
+        format!(
+            "echo '{}' > \"$2/result.json\"; printf file > \"$2/0\"",
+            RESULT.replace("partial", "failed")
+        ),
+    ] {
+        let r = backend(d, &body, 2);
+        assert_eq!(r["finding"]["outcome"], "failed");
+        assert_eq!(r["manual"], 6);
+    }
+}
+#[test]
+fn timeout_still_stops_and_resets_only_the_temporary_vm() {
+    let dir = fixture();
+    let d = dir.path();
+    script(
+        &d.join("sendit"),
+        r#"
+if [ "$1" = --version ]; then echo 'sendit 0.12.0'; exit; fi
+test "$1" = -C
+test -f "$2/request.json"
+echo "$2 $3" >> calls
+if [ "$3" = ssh ]; then sleep 30; fi"#,
+    );
+    let r = report(d, cli(d).args(["2.0.0", "--timeout", "1"]), 2);
+    assert!(
+        r["finding"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("timed out")
+    );
+    let calls = fs::read_to_string(d.join("calls")).unwrap();
+    let root = calls.lines().next().unwrap().strip_suffix(" run").unwrap();
+    assert_eq!(
+        calls,
+        format!("{root} run\n{root} ssh\n{root} stop\n{root} reset\n")
+    );
+    assert!(!Path::new(root).exists());
+}
+#[test]
+fn checksum_failure_prevents_review() {
+    let dir = fixture();
+    let d = dir.path();
+    fs::write(d.join("demo-2.0.0.crate"), "unexpected").unwrap();
+    let o = cli(d).args(["2.0.0", "--diff-only"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("checksum mismatch"));
+}
