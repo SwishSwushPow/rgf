@@ -2,49 +2,13 @@
 set -euo pipefail
 input=$PWD
 output=$1
-# sendit can add image- or user-configured shares. Refuse them before
-# starting the agent or fetching untrusted code.
-if [[ "$output" == /mnt/result ]]; then
-    manifest=/run/sendit/meta/mounts
-    if [[ $(grep -c '^share ' "$manifest") != 2 ]] ||
-       ! grep -Fxq "share project ro $input" "$manifest" ||
-       ! grep -Fxq "share m0 rw $output" "$manifest"; then
-        echo 'Unexpected sendit shares. Check image and global mounts.' >&2
-        exit 1
-    fi
-fi
-if [[ ${2:-} == login ]]; then
-    cd "$HOME"
-    claude auth status >/dev/null || claude auth login
-    exit
-fi
 work=$(mktemp -d)
 cd "$work"
 cp "$input/request.json" .
-valid_plan() {
-    jq -es 'length == 1 and (.[0] | type == "object" and
-    (.generated | type == "array") and (.uncertain | type == "array") and
-    (.summary | type == "string") and (.evidence | type == "string") and
-    (.outcome == "complete" or .outcome == "partial" or .outcome == "none" or .outcome == "failed"))' plan.json >/dev/null
-}
-if [[ -f "$input/agent.sh" ]]; then
-    bash "$input/agent.sh" request.json "$input/prompt.md"
-else
-    if ! claude auth status >/dev/null; then
-        echo "Claude needs authentication. Run in a terminal to log in inside the VM." >&2
-        exit 1
-    fi
-    prompt=$(cat "$input/prompt.md")
-    claude -p --dangerously-skip-permissions --max-turns 80 "$prompt" </dev/null
-    if ! valid_plan; then
-        claude -p --dangerously-skip-permissions --max-turns 10 \
-            "$prompt
-Prior attempt left missing or invalid plan.json. Repair the plan using existing work." </dev/null
-    fi
-fi
+RGF_INPUT="$input" bash "$input/agent.sh" request.json "$input/prompt.md"
 
 # Use the immutable request to resolve candidates, never agent-provided paths.
-valid_plan
+jq -esf "$input/plan.jq" plan.json >/dev/null
 request=$input/request.json
 revision=$(git -C repo rev-parse --verify HEAD 2>/dev/null || true)
 if [[ -n "$revision" ]] && ! git -C repo diff --quiet HEAD --; then

@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     io::{self, IsTerminal, Read, Seek, SeekFrom},
-    os::unix::process::CommandExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -74,7 +74,6 @@ impl Drop for Progress {
 }
 
 enum Phase {
-    Version,
     Login,
     Work(Progress),
     Cleanup,
@@ -167,122 +166,134 @@ fn logged_run(cmd: &mut Command, deadline: Instant, verbose: bool, phase: Phase)
     Ok(())
 }
 
-pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
-    ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))?;
-    let input = root.join("input");
-    let output = root.join("output");
-    fs::create_dir(&input)?;
-    fs::create_dir(&output)?;
-    fs::write(
-        input.join("request.json"),
-        serde_json::to_vec_pretty(request)?,
-    )?;
-    let deadline = Instant::now() + Duration::from_secs(args.timeout);
-    if let Some(program) = &args.backend {
-        return logged_run(
-            Command::new(program)
-                .arg(input.join("request.json"))
-                .arg(output),
-            deadline,
-            args.verbose,
-            Phase::Work(Progress::new("Running review backend…", args.verbose)),
-        );
-    }
-    fs::write(input.join("run.sh"), include_str!("../guest/run.sh"))?;
-    fs::write(input.join("prompt.md"), include_str!("../guest/prompt.md"))?;
-    if let Some(script) = &args.agent_script {
-        fs::copy(script, input.join("agent.sh"))?;
-    }
-    sendit(args, &input, &output, deadline)
+pub const SENDIT: &[u8] = include_bytes!("../backends/sendit.sh");
+pub const CLAUDE: &[u8] = include_bytes!("../agents/claude.sh");
+
+fn declares(bytes: &[u8], marker: &[u8]) -> bool {
+    bytes
+        .split(|&b| b == b'\n')
+        .take(2)
+        .any(|line| line.trim_ascii() == marker)
 }
 
-fn sendit(args: &Args, input: &Path, output: &Path, deadline: Instant) -> Result<()> {
-    let version = tempfile::NamedTempFile::new()?;
-    run(
-        Command::new("sendit")
-            .arg("--version")
-            .stdout(version.reopen()?),
-        deadline,
-        Phase::Version,
-    )
-    .context("checking sendit 0.12.0")?;
+// Lifecycle scripts are run with Bash so a redirected export needs no chmod.
+// Unmarked programs retain the original one-shot executable interface.
+fn host_program(name: &Path, state: &Path) -> Result<(std::path::PathBuf, bool)> {
+    let program = if name == Path::new("sendit") {
+        let path = state.join("backend.sh");
+        fs::write(&path, SENDIT)?;
+        path
+    } else if name.components().count() > 1 {
+        name.to_owned()
+    } else {
+        // Match Command's PATH lookup. Never implicitly trust a file in cwd.
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(name))
+            .find(|p| {
+                p.is_file()
+                    && p.metadata()
+                        .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+            })
+            .with_context(|| {
+                format!("backend {name:?} not found on PATH; use ./ for local scripts")
+            })?
+    };
     ensure!(
-        fs::read(version.path())?.trim_ascii() == b"sendit 0.12.0",
-        "expected sendit 0.12.0"
+        program.is_file(),
+        "backend {program:?} is not a regular file"
     );
-    let vm = || {
-        let mut cmd = Command::new("sendit");
-        cmd.arg("-C").arg(input);
+    let mut prefix = Vec::new();
+    fs::File::open(&program)?
+        .take(1024)
+        .read_to_end(&mut prefix)?;
+    let lifecycle = declares(&prefix, b"# rgf: lifecycle-v1");
+    Ok((program, lifecycle))
+}
+
+pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
+    ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))?;
+    let root = root.canonicalize()?;
+    let input = root.join("input");
+    let output = root.join("output");
+    let state = root.join("state");
+    for dir in [&input, &output, &state] {
+        fs::create_dir(dir)?;
+    }
+    let (program, lifecycle) = host_program(&args.backend, &state)?;
+    let agent = if args.agent == Path::new("claude") {
+        CLAUDE.to_vec()
+    } else {
+        fs::read(&args.agent).with_context(|| format!("reading agent script {:?}", args.agent))?
+    };
+    let login = declares(&agent, b"# rgf: login-v1");
+    let manifest = input.join("request.json");
+    fs::write(&manifest, serde_json::to_vec_pretty(request)?)?;
+    fs::write(input.join("run.sh"), include_str!("../guest/run.sh"))?;
+    fs::write(input.join("prompt.md"), include_str!("../guest/prompt.md"))?;
+    fs::write(input.join("plan.jq"), include_str!("../guest/plan.jq"))?;
+    fs::write(input.join("agent.sh"), agent)?;
+
+    let command = |phase: &str| {
+        let mut cmd = if lifecycle {
+            let mut bash = Command::new("bash");
+            bash.arg("--").arg(&program);
+            bash
+        } else {
+            Command::new(&program)
+        };
+        cmd.arg(&manifest)
+            .arg(&output)
+            .env("RGF_PHASE", phase)
+            .env("RGF_IMAGE", &args.image)
+            .env("RGF_INPUT", &input)
+            .env("RGF_STATE", &state);
         cmd
     };
-    let mount = format!(
-        "{}:/mnt/result:rw",
-        output.to_str().context("non-UTF8 temporary directory")?
-    );
+    let deadline = Instant::now() + Duration::from_secs(args.timeout);
+    let work = |action, label| {
+        logged_run(
+            &mut command(action),
+            deadline,
+            args.verbose,
+            Phase::Work(Progress::new(label, args.verbose)),
+        )
+    };
+    if !lifecycle {
+        return work("run", "Running review backend…");
+    }
     let result = (|| -> Result<()> {
-        logged_run(
-            vm().args([
-                "run",
-                "--detach",
-                "--image",
-                &args.image,
-                "--read-only",
-                "--expose-git=false",
-                "--network",
-                "internet",
-                "--mount",
-                &mount,
-            ]),
-            deadline,
-            args.verbose,
-            Phase::Work(Progress::new(
-                "Starting disposable sendit VM…",
-                args.verbose,
-            )),
-        )
-        .context("booting sendit")?;
-        let interactive =
-            args.agent_script.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
-        if interactive {
-            run(
-                vm().args(["ssh", "bash", "./run.sh", "/mnt/result", "login"]),
-                deadline,
-                Phase::Login,
-            )
-            .context("Claude login in guest failed")?;
+        work("start", "Starting review environment…").context("starting backend")?;
+        if login && io::stdin().is_terminal() && io::stdout().is_terminal() {
+            run(&mut command("login"), deadline, Phase::Login).context("agent login failed")?;
         }
-        logged_run(
-            vm().args(["ssh", "bash", "./run.sh", "/mnt/result"]),
-            deadline,
-            args.verbose,
-            Phase::Work(Progress::new(
-                "Investigating and regenerating files in the VM…",
-                args.verbose,
-            )),
-        )
-        .context("guest review failed")
+        work("run", "Investigating and regenerating files…").context("guest review failed")
     })();
 
-    // Only the fresh temporary project owns this VM. Stop before reading
-    // untrusted guest outputs, even if the SSH session or agent failed.
-    eprintln!("Cleaning up VM…");
-    let cleanup = |cmd: &mut Command| {
+    // Cleanup gets independent time budgets even on interrupted or failed starts.
+    eprintln!("Cleaning up review environment…");
+    let cleanup = |phase| {
         logged_run(
-            cmd,
+            &mut command(phase),
             Instant::now() + Duration::from_secs(60),
             args.verbose,
             Phase::Cleanup,
         )
     };
-    let stop = cleanup(vm().arg("stop"));
-    let reset = cleanup(vm().args(["reset", "--yes"]));
+    let stop = cleanup("stop");
+    let reset = cleanup("reset");
     if let Err(e) = reset {
         bail!(
-            "VM cleanup failed for {}: {e:#}; stop: {stop:?}; run: {result:?}",
+            "backend cleanup failed for {}: {e:#}; stop: {stop:?}; run: {result:?}",
             input.display()
         )
     }
-    eprintln!("✓ VM cleaned up");
+    if let Err(e) = stop {
+        bail!(
+            "backend stop failed for {}: {e:#}; run: {result:?}",
+            input.display()
+        )
+    }
+    eprintln!("✓ Review environment cleaned up");
     result
 }
 

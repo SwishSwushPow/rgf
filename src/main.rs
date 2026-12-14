@@ -7,7 +7,7 @@ use clap::Parser;
 use review::{Finding, Outcome, Request};
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -18,9 +18,18 @@ use std::{
     about = "Compare two crates.io releases and check generated files"
 )]
 struct Args {
-    name: String,
-    old: String,
-    new: String,
+    #[arg(required_unless_present_any=["export_backend","export_agent"])]
+    name: Option<String>,
+    #[arg(required_unless_present_any=["export_backend","export_agent"])]
+    old: Option<String>,
+    #[arg(required_unless_present_any=["export_backend","export_agent"])]
+    new: Option<String>,
+    /// Print the bundled host backend script and exit
+    #[arg(long, exclusive=true, value_parser=["sendit"])]
+    export_backend: Option<String>,
+    /// Print the bundled guest agent script and exit
+    #[arg(long, exclusive=true, value_parser=["claude"])]
+    export_agent: Option<String>,
     /// Show backend logs, the agent response, evidence and generation commands
     #[arg(short, long)]
     verbose: bool,
@@ -36,14 +45,19 @@ struct Args {
     /// Save the remaining Git patch here instead of a temporary file
     #[arg(long)]
     diff: Option<PathBuf>,
-    /// Trusted host executable receiving REQUEST_JSON and OUTPUT_DIR
-    #[arg(long, conflicts_with = "diff_only")]
-    backend: Option<PathBuf>,
-    /// Bash adapter to run inside sendit in place of Claude Code
-    #[arg(long,conflicts_with_all=["backend","diff_only"])]
-    agent_script: Option<PathBuf>,
-    /// Provisioned sendit image
-    #[arg(long,default_value="rust",conflicts_with_all=["backend","diff_only"])]
+    /// Host backend name or trusted program path
+    #[arg(long, default_value = "sendit", conflicts_with = "diff_only")]
+    backend: PathBuf,
+    /// Guest agent name or Bash script path
+    #[arg(
+        long,
+        visible_alias = "agent-script",
+        default_value = "claude",
+        conflicts_with = "diff_only"
+    )]
+    agent: PathBuf,
+    /// Image name passed to the backend
+    #[arg(long, default_value = "rust", conflicts_with = "diff_only")]
     image: String,
     /// Total backend time limit in seconds
     #[arg(long,default_value_t=1800,value_parser=clap::value_parser!(u64).range(1..=86400))]
@@ -101,17 +115,25 @@ fn validate_outputs(args: &Args) -> Result<()> {
 
 fn main() -> Result<ExitCode> {
     let args = Args::parse();
+    if args.export_backend.is_some() {
+        io::stdout().write_all(backend::SENDIT)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.export_agent.is_some() {
+        io::stdout().write_all(backend::CLAUDE)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (Some(name), Some(old), Some(new)) = (&args.name, &args.old, &args.new) else {
+        anyhow::bail!("expected NAME OLD NEW")
+    };
     validate_outputs(&args)?;
-    eprintln!(
-        "Downloading and comparing {} {} → {}…",
-        args.name, args.old, args.new
-    );
-    let (a, b) = package::download(&args.name, &args.old, &args.new)?;
+    eprintln!("Downloading and comparing {} {} → {}…", name, old, new);
+    let (a, b) = package::download(name, old, new)?;
     let request = Request {
         protocol: 1,
-        name: &args.name,
-        old: &args.old,
-        new: &args.new,
+        name,
+        old,
+        new,
         source: package::source(&b),
         changes: package::changes(&a, &b),
     };
