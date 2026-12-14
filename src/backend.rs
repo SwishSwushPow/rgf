@@ -2,7 +2,7 @@ use crate::{Args, review::Request};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
-    io::{self, IsTerminal, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
@@ -169,16 +169,17 @@ fn logged_run(cmd: &mut Command, deadline: Instant, verbose: bool, phase: Phase)
 pub const SENDIT: &[u8] = include_bytes!("../backends/sendit.sh");
 pub const CLAUDE: &[u8] = include_bytes!("../agents/claude.sh");
 
-fn declares(bytes: &[u8], marker: &[u8]) -> bool {
-    bytes
-        .split(|&b| b == b'\n')
-        .take(2)
-        .any(|line| line.trim_ascii() == marker)
+fn declares(reader: impl BufRead, marker: &[u8]) -> io::Result<bool> {
+    for line in reader.split(b'\n').take(2) {
+        if line?.trim_ascii() == marker {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // Lifecycle scripts are run with Bash so a redirected export needs no chmod.
-// Unmarked programs retain the original one-shot executable interface.
-fn host_program(name: &Path, state: &Path) -> Result<(std::path::PathBuf, bool)> {
+fn host_program(name: &Path, state: &Path) -> Result<std::path::PathBuf> {
     let program = if name == Path::new("sendit") {
         let path = state.join("backend.sh");
         fs::write(&path, SENDIT)?;
@@ -202,12 +203,12 @@ fn host_program(name: &Path, state: &Path) -> Result<(std::path::PathBuf, bool)>
         program.is_file(),
         "backend {program:?} is not a regular file"
     );
-    let mut prefix = Vec::new();
-    fs::File::open(&program)?
-        .take(1024)
-        .read_to_end(&mut prefix)?;
-    let lifecycle = declares(&prefix, b"# rgf: lifecycle-v1");
-    Ok((program, lifecycle))
+    let reader = BufReader::new(fs::File::open(&program)?);
+    ensure!(
+        declares(reader, b"# rgf: lifecycle-v1")?,
+        "backend {program:?} must declare # rgf: lifecycle-v1 on line one or two"
+    );
+    Ok(program)
 }
 
 pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
@@ -219,13 +220,13 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
     for dir in [&input, &output, &state] {
         fs::create_dir(dir)?;
     }
-    let (program, lifecycle) = host_program(&args.backend, &state)?;
+    let program = host_program(&args.backend, &state)?;
     let agent = if args.agent == Path::new("claude") {
         CLAUDE.to_vec()
     } else {
         fs::read(&args.agent).with_context(|| format!("reading agent script {:?}", args.agent))?
     };
-    let login = declares(&agent, b"# rgf: login-v1");
+    let login = declares(agent.as_slice(), b"# rgf: login-v1")?;
     let manifest = input.join("request.json");
     fs::write(&manifest, serde_json::to_vec_pretty(request)?)?;
     fs::write(input.join("run.sh"), include_str!("../guest/run.sh"))?;
@@ -234,17 +235,12 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
     fs::write(input.join("agent.sh"), agent)?;
 
     let command = |phase: &str| {
-        let mut cmd = if lifecycle {
-            let mut bash = Command::new("bash");
-            bash.arg("--").arg(&program);
-            bash
-        } else {
-            Command::new(&program)
-        };
-        cmd.arg(&manifest)
+        let mut cmd = Command::new("bash");
+        cmd.arg("--")
+            .arg(&program)
+            .arg(&manifest)
             .arg(&output)
             .env("RGF_PHASE", phase)
-            .env("RGF_IMAGE", &args.image)
             .env("RGF_INPUT", &input)
             .env("RGF_STATE", &state);
         cmd
@@ -258,9 +254,6 @@ pub fn execute(args: &Args, request: &Request, root: &Path) -> Result<()> {
             Phase::Work(Progress::new(label, args.verbose)),
         )
     };
-    if !lifecycle {
-        return work("run", "Running review backend…");
-    }
     let result = (|| -> Result<()> {
         work("start", "Starting review environment…").context("starting backend")?;
         if login && io::stdin().is_terminal() && io::stdout().is_terminal() {

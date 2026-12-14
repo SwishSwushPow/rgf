@@ -33,9 +33,6 @@ struct Args {
     /// Show backend logs, the agent response, evidence and generation commands
     #[arg(short, long)]
     verbose: bool,
-    // Accepted for compatibility with earlier invocations.
-    #[arg(long, hide = true)]
-    show_generated: bool,
     /// Save the returned generation script for inspection (new file only)
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
     save_script: Option<PathBuf>,
@@ -49,16 +46,8 @@ struct Args {
     #[arg(long, default_value = "sendit", conflicts_with = "diff_only")]
     backend: PathBuf,
     /// Guest agent name or Bash script path
-    #[arg(
-        long,
-        visible_alias = "agent-script",
-        default_value = "claude",
-        conflicts_with = "diff_only"
-    )]
+    #[arg(long, default_value = "claude", conflicts_with = "diff_only")]
     agent: PathBuf,
-    /// Image name passed to the backend
-    #[arg(long, default_value = "rust", conflicts_with = "diff_only")]
-    image: String,
     /// Total backend time limit in seconds
     #[arg(long,default_value_t=1800,value_parser=clap::value_parser!(u64).range(1..=86400))]
     timeout: u64,

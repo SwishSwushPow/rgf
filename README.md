@@ -9,7 +9,7 @@ release is assumed to have already been reviewed.
 Build with Rust 2024 and Cargo. The host needs curl and Git. The default
 backend needs sendit **0.12.0** on macOS and a provisioned image named
 `rust` with Rust, Git, Bash, jq, coreutils and Claude Code on the login PATH.
-Use `--image NAME` to select another image.
+Set `RGF_SENDIT_IMAGE` to select another sendit image.
 
 ```sh
 cargo install --path . --locked
@@ -28,7 +28,7 @@ login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
 The report lists byte-identical generated files separately from the paths
 left to review. Only the latter appear in the patch. `A`, `M` and `D` mean
-added, modified and deleted. The old `--show-generated` flag is still accepted.
+added, modified and deleted.
 
 Progress goes to stderr. In a terminal, each timed step updates in place
 once per second (`MM:SS`, or `H:MM:SS` after an hour). Redirected output
@@ -151,7 +151,7 @@ backend uses internet-only networking by default.
 ### Guest agents
 
 `--agent FILE` selects a Bash script copied to the input directory as
-`agent.sh`. The previous `--agent-script FILE` spelling remains an alias.
+`agent.sh`.
 The [guest driver](guest/run.sh) invokes the script in a fresh writable
 directory with two arguments, `request.json` and the absolute path to the
 [task instructions](guest/prompt.md). The guest variable `RGF_INPUT` points
@@ -174,12 +174,7 @@ or upstream code directly on the host. Use `./` for local backend paths.
 Bare names other than `sendit` use executable lookup on PATH.
 
 Each invocation gets two absolute path arguments, the request JSON and the
-output directory. Unmarked executables retain the original one-shot
-interface. They run once with `RGF_PHASE=run` and own their isolation and
-cleanup. They may ignore the selected agent if they implement generation
-themselves.
-
-For separate lifecycle calls, put `# rgf: lifecycle-v1` on line one or two of
+output directory. Put `# rgf: lifecycle-v1` on line one or two of
 a Bash script. The Rust harness calls it with the same arguments and
 environment paths for every phase. Keep state in files across calls.
 
@@ -187,7 +182,6 @@ environment paths for every phase. Keep state in files across calls.
 | --- | --- |
 | `RGF_INPUT` | Host directory with `request.json`, `agent.sh`, `run.sh`, `plan.jq` and `prompt.md`. Share read-only. |
 | `RGF_STATE` | Private temporary host directory for backend state. Keep outside guest shares. |
-| `RGF_IMAGE` | Image selected with `--image`, default `rust` |
 | `RGF_PHASE` | Current action, as listed below |
 
 1. `start` creates the isolated environment and exposes the input directory

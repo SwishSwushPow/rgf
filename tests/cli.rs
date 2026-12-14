@@ -64,8 +64,18 @@ fn report(d: &Path, cmd: &mut Command, code: i32) -> Value {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
     serde_json::from_slice(&fs::read(d.join("out.json")).unwrap()).unwrap()
 }
+fn write_backend(d: &Path, body: &str) {
+    fs::write(
+        d.join("agent"),
+        format!(
+            "#!/bin/bash\n# rgf: lifecycle-v1\nset -eu\n[[ $RGF_PHASE == run ]] || exit 0\n{body}\n"
+        ),
+    )
+    .unwrap();
+}
+
 fn backend(d: &Path, body: &str, code: i32) -> Value {
-    script(&d.join("agent"), body);
+    write_backend(d, body);
     report(d, cli(d).args(["2.0.0", "--backend", "./agent"]), code)
 }
 const RESULT: &str = r#"{"outcome":"partial","generated":["added","generated.rs","missing"],"uncertain":["other file"],"summary":"some missing","evidence":"docs","command":"build","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
@@ -267,7 +277,7 @@ echo '{"outcome":"partial","summary":"incomplete","generated":["added"],"uncerta
         d,
         cli(d)
             .env("TMPDIR", d)
-            .args(["2.0.0", "--agent-script", "adapter"]),
+            .args(["2.0.0", "--agent", "adapter"]),
         2,
     );
     assert_eq!(r["finding"]["outcome"], "failed");
@@ -291,8 +301,8 @@ fn concise_review_and_explicit_details() {
         "generated":["generated.rs"],"uncertain":[],"summary":"agent summary",
         "command":"#!/bin/bash\necho example\n","evidence":"specific evidence"
     });
-    script(
-        &d.join("agent"),
+    write_backend(
+        d,
         &format!(
             r#"
 echo "agent transcript"
@@ -328,8 +338,8 @@ printf '2.0.0' > "$2/3"
     assert!(!quiet.contains("specific evidence"));
     assert!(!quiet.contains("echo example"));
     assert!(!progress.contains("agent stderr"));
-    assert!(progress.contains("Running review backend"));
-    assert_eq!(progress.matches("Elapsed").count(), 1);
+    assert!(progress.contains("Investigating and regenerating files"));
+    assert_eq!(progress.matches("Elapsed").count(), 2);
     assert!(!progress.contains(['\r', '\x1b']));
     assert!(quiet.trim_end().ends_with("less < 'out.patch'"));
     let saved = d.join("generation.sh");
@@ -338,7 +348,7 @@ printf '2.0.0' > "$2/3"
         fs::metadata(&saved).unwrap().permissions().mode() & 0o111,
         0
     );
-    let (verbose, logs) = run(&["--verbose", "--show-generated"]);
+    let (verbose, logs) = run(&["--verbose"]);
     assert!(verbose.contains("agent transcript"));
     assert!(verbose.contains("agent summary"));
     assert!(verbose.contains("specific evidence"));
@@ -399,7 +409,7 @@ fn rejects_aliases_before_starting_the_backend() {
     let dir = fixture();
     let d = dir.path();
     std::os::unix::fs::symlink(d, d.join("alias")).unwrap();
-    script(&d.join("agent"), "touch started");
+    fs::write(d.join("agent"), "# rgf: lifecycle-v1\ntouch started\n").unwrap();
     for path in ["./out.patch", "alias/out.patch", "./out.json"] {
         let out = cli(d)
             .args(["2.0.0", "--backend", "./agent", "--save-script", path])
@@ -442,7 +452,7 @@ test "$1" = -C
 cmp "$2/agent.sh" 'my agent'
 echo "$3" >> phases
 case "$3" in
-    run) test "$5" = --image; test "$6" = custom ;;
+    run) test "$5" = --image; echo "$6" > image ;;
     ssh) cd "$2"; exec bash ./run.sh "$2/../output" ;;
 esac"#,
     );
@@ -461,13 +471,21 @@ echo '{"outcome":"none","summary":"handwritten","generated":[],"uncertain":[],"e
         vec!["--backend", "./my backend", "--agent", "./my agent"],
     ] {
         fs::write(d.join("phases"), "").unwrap();
-        let r = report(
-            d,
-            cli(d)
-                .env("TMPDIR", d)
-                .args(["2.0.0", "--image", "custom"])
-                .args(args),
-            0,
+        let mut cmd = cli(d);
+        cmd.env_remove("RGF_SENDIT_IMAGE")
+            .env("TMPDIR", d)
+            .arg("2.0.0")
+            .args(&args);
+        let expected = if args.is_empty() {
+            "rust"
+        } else {
+            cmd.env("RGF_SENDIT_IMAGE", "custom");
+            "custom"
+        };
+        let r = report(d, &mut cmd, 0);
+        assert_eq!(
+            fs::read_to_string(d.join("image")).unwrap().trim(),
+            expected
         );
         assert_eq!(r["finding"]["outcome"], "none");
         assert_eq!(
@@ -475,6 +493,30 @@ echo '{"outcome":"none","summary":"handwritten","generated":[],"uncertain":[],"e
             "run\nssh\nstop\nreset\n"
         );
     }
+}
+
+#[test]
+fn accepts_lifecycle_marker_after_a_long_first_line() {
+    let dir = fixture();
+    let d = dir.path();
+    let comment = "#".repeat(2048);
+    fs::write(d.join("backend"), format!("{comment}\n# rgf: lifecycle-v1\n[[ $RGF_PHASE == run ]] || exit 0\necho '{RESULT}' > \"$2/result.json\"\n")).unwrap();
+    let r = report(d, cli(d).args(["2.0.0", "--backend", "./backend"]), 2);
+    assert_eq!(r["finding"]["outcome"], "partial");
+}
+
+#[test]
+fn rejects_unmarked_backend_without_running_it() {
+    let dir = fixture();
+    let d = dir.path();
+    script(&d.join("backend"), "touch started");
+    let out = cli(d)
+        .args(["2.0.0", "--backend", "./backend"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("lifecycle-v1"));
+    assert!(!d.join("started").exists());
 }
 
 #[test]

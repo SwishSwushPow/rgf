@@ -10,9 +10,10 @@ case "$RGF_PHASE" in
             echo 'Expected sendit 0.12.0' >&2
             exit 1
         fi
+        image=${RGF_SENDIT_IMAGE:-rust}
         # A failed boot may already have created a VM.
         : > "$RGF_STATE/boot-requested"
-        exec sendit -C "$input" run --detach --image "$RGF_IMAGE" \
+        exec sendit -C "$input" run --detach --image "$image" \
             --read-only --expose-git=false --network internet \
             --mount "$output:/mnt/result:rw"
         ;;
