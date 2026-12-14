@@ -46,6 +46,9 @@ struct Args {
     /// Save the remaining Git patch here instead of a temporary file
     #[arg(long)]
     diff: Option<PathBuf>,
+    /// Write a separate upstream patch for identified generator paths
+    #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
+    generator_diff: Option<PathBuf>,
     /// Host backend name or trusted program path
     #[arg(long, default_value = "sendit", conflicts_with = "diff_only")]
     backend: PathBuf,
@@ -83,9 +86,14 @@ fn validate_outputs(args: &Args) -> Result<()> {
     };
     let mut directories = BTreeMap::new();
     let mut existing = BTreeSet::new();
-    for path in [&args.json, &args.diff, &args.save_script]
-        .into_iter()
-        .flatten()
+    for path in [
+        &args.json,
+        &args.diff,
+        &args.generator_diff,
+        &args.save_script,
+    ]
+    .into_iter()
+    .flatten()
     {
         let name = path.file_name().context("expected an output filename")?;
         let parent = path
@@ -107,7 +115,7 @@ fn validate_outputs(args: &Args) -> Result<()> {
                 "choose distinct output paths"
             );
         } else if args.json.as_ref() == Some(path)
-            && (args.diff.is_some() || args.save_script.is_some())
+            && (args.diff.is_some() || args.generator_diff.is_some() || args.save_script.is_some())
         {
             // Writing JSON follows links. A missing target could be another output.
             ensure!(
@@ -191,6 +199,20 @@ fn main() -> Result<ExitCode> {
         }
     };
     report.print(args.verbose);
+    if let Some(path) = args.generator_diff {
+        if let Some(comparison) = &report.generator_comparison {
+            let mut file =
+                tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+            file.write_all(&comparison.patch)?;
+            file.persist(&path)?;
+            println!("Generator patch saved to {}", path.display());
+        } else {
+            eprintln!(
+                "Generator comparison unavailable. Left {} untouched.",
+                path.display()
+            );
+        }
+    }
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_vec_pretty(&report)?)?;
     }

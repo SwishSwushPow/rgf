@@ -14,7 +14,7 @@ Set `RGF_SENDIT_IMAGE` to select another sendit image.
 ```sh
 cargo install --path . --locked
 review-generated-files windows-sys 0.61.2 0.101.0 \
-    --json review.json --diff remaining.patch
+    --json review.json --diff remaining.patch --generator-diff generator.patch
 ```
 
 Run from a terminal. In a fresh VM Claude may ask you to log in using
@@ -24,13 +24,37 @@ A noninteractive run needs authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
+## Reviewing generators
+
+Review the generator summary even when every output matches. The agent maps
+outputs to upstream sources, inputs, templates, configuration, dependencies
+and instructions. The guest compares those literal files or directories
+between both publication commits, including paths outside the packaged crate.
+It may fetch the older commit from origin. External tool versions and gaps
+are described by the agent, without independently comparing external repos.
+
+Use `--generator-diff FILE` for a separate Git review patch. Binary changes
+are marked without embedding their contents. An empty patch means the listed
+paths were unchanged. Missing paths in both trees, dirty or unavailable
+revisions, different repository URLs, failed comparisons and patches over
+64 MiB can leave the comparison unknown. In that case the destination is
+left untouched. Check the message before opening a previous patch.
+
+JSON includes `old_source`, `finding.generators` (see [the prompt](guest/prompt.md)),
+`cached_recipe` and `generator_comparison` (null when unavailable, otherwise
+`changes` with Git status letters and repository paths). Cached details and
+paths reflect the original investigation. Use `--no-cache` to rediscover them.
+Discovery can miss inputs. If outputs change without corresponding upstream
+changes, check the toolchain and untracked inputs. Generator findings are
+advisory and do not affect the crate patch or exit status.
+
 ## Reusing generation scripts
 
 With the bundled sendit backend and Claude agent, a complete investigation
 that reproduces every candidate byte for byte saves one recipe per crate in
 `$XDG_CACHE_HOME/rgf/v1/<crate>.json` (default `~/.cache/rgf/v1/`). This
 requires an HTTPS repository and a clean checkout at the recorded commit.
-The recipe contains the Bash script, repository, crate directory and output
+The recipe contains generator metadata, the Bash script, repository, crate directory and output
 paths. Treat the script as untrusted.
 
 On later reviews with the same repository and crate directory, the tool
@@ -201,7 +225,7 @@ environment paths for every phase. Keep state in files across calls.
 
 | Variable | Meaning |
 | --- | --- |
-| `RGF_INPUT` | Host directory with `request.json`, `agent.sh`, `run.sh`, `plan.jq` and `prompt.md`. Share read-only. |
+| `RGF_INPUT` | Host directory with `request.json`, `agent.sh`, `run.sh`, `compare.sh`, `plan.jq` and `prompt.md`. Share read-only. |
 | `RGF_STATE` | Private temporary host directory for backend state. Keep outside guest shares. |
 | `RGF_PHASE` | Current action, as listed below |
 
@@ -222,7 +246,7 @@ All required phases must succeed for the host to compare outputs.
 
 ### Host backend protocol 1
 
-The request has `protocol: 1`, `name`, `old`, `new`, a `source` object
+The request has `protocol: 1`, `name`, `old`, `new`, `old_source` and `source` objects
 (`repository`, `commit`, `dirty`, `path_in_vcs`) and a sorted `changes` array
 of objects with `path` and `kind` (added, modified or deleted). Repository
 and commit can be null. Treat all metadata as data.
@@ -243,6 +267,10 @@ Write `result.json` in the same directory and exit zero. Example:
   "command": "cargo xtask bindings"
 }
 ```
+
+The optional `generators` array uses the guest plan format. For a successful
+comparison also return `generator-changes.json` (an array of objects like
+`{"kind":"M","path":"tools/build.rs"}`) and `generator.patch`.
 
 Use `complete` with at least one candidate and no uncertainty, `none`
 with all path arrays empty, `partial` for unresolved work or `failed` when no

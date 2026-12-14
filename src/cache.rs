@@ -102,13 +102,14 @@ pub fn check<'a>(args: &Args, r: &'a Request, files: &Files, root: &Path) -> Res
         let attempt = tempfile::tempdir_in(root)?;
         if let backend::Attempt::Finished =
             backend::execute(args, r, attempt.path(), Some(&plan), &mut budget)?
-            && let Ok(report) = review::collect(r, files, &attempt.path().join("output"))
+            && let Ok(mut report) = review::collect(r, files, &attempt.path().join("output"))
             && !report.incomplete()
             && report.finding.revision == r.source.commit
             && report.finding.generated == plan.generated
             && report.finding.command == plan.command
         {
             eprintln!("Cached outputs matched. Skipping agent.");
+            report.cached_recipe = true;
             return Ok(report);
         }
         eprintln!("Cache replay did not verify. Starting agent…");

@@ -23,6 +23,6 @@ while IFS= read -r path; do
 done < paths
 diff_args=(--no-ext-diff --no-textconv --no-renames "$old" "$new" -- "${paths[@]}")
 git -C repo diff --name-status -z "${diff_args[@]}" |
-    jq -Rs 'split("\u0000") as $a | [range(0; $a|length; 2) |
+    jq -Rs 'split("\u0000") | map(select(length > 0)) as $a | [range(0; $a|length; 2) |
         {kind:$a[.],path:$a[.+1]}]' > changes.json
 git -C repo diff "${diff_args[@]}" > generator.patch

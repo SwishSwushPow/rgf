@@ -142,6 +142,42 @@ pub struct FileResult<'a> {
     pub change: &'a Change,
     pub status: Status,
 }
+#[derive(Deserialize, Serialize)]
+pub struct GeneratorChange {
+    pub kind: String,
+    pub path: String,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorComparison {
+    changes: Vec<GeneratorChange>,
+    #[serde(skip)]
+    pub patch: Vec<u8>,
+}
+
+impl GeneratorComparison {
+    fn load(r: &Request, finding: &Finding, out: &Path) -> Option<Self> {
+        if r.old_source.dirty
+            || r.source.dirty
+            || r.old_source.commit.is_none()
+            || r.source.repository.is_none()
+            || r.old_source.repository != r.source.repository
+            || r.source.commit.is_none()
+            || r.source.commit != finding.revision
+            || !finding.generators.iter().any(|g| !g.paths.is_empty())
+        {
+            return None;
+        }
+        let changes: Vec<GeneratorChange> = read_json(&out.join("generator-changes.json")).ok()?;
+        let limit = 64 * 1024 * 1024;
+        let patch = read_file(&out.join("generator.patch"), limit).ok()??;
+        if patch.len() > limit as usize || changes.is_empty() != patch.is_empty() {
+            return None;
+        }
+        Some(Self { changes, patch })
+    }
+}
+
 #[derive(Serialize)]
 pub struct Report<'a> {
     pub name: &'a str,
@@ -151,6 +187,8 @@ pub struct Report<'a> {
     pub source: &'a Source,
     pub warning: Option<&'static str>,
     pub finding: Finding,
+    pub generator_comparison: Option<GeneratorComparison>,
+    pub cached_recipe: bool,
     pub changed: usize,
     pub generated: usize,
     pub matched: usize,
@@ -244,6 +282,8 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
         source: &r.source,
         warning,
         generated: generated.len() + unreproduced.len(),
+        generator_comparison: GeneratorComparison::load(r, &finding, out),
+        cached_recipe: false,
         finding,
         changed: files.len(),
         manual: files.len() - matched,
@@ -306,6 +346,48 @@ impl Report<'_> {
                 );
             }
         }
+        if !agent.generators.is_empty() {
+            println!("\nGenerator review (identified paths only)");
+            if self.cached_recipe {
+                println!(
+                    "Cached paths and details may be stale. Use --no-cache to rediscover inputs."
+                );
+            }
+            for generator in &agent.generators {
+                println!(
+                    "{} ({} outputs)  {}",
+                    safe_text(&generator.name),
+                    generator.outputs.len(),
+                    safe_text(&generator.details)
+                );
+                if generator.paths.is_empty() {
+                    println!("  Unknown — no upstream paths identified");
+                }
+                for entry in &generator.paths {
+                    let role = safe_text(&entry.role);
+                    let path = safe_text(&entry.path);
+                    let Some(comparison) = &self.generator_comparison else {
+                        println!("  {role}  {path}  (unknown)");
+                        continue;
+                    };
+                    let mut changes = comparison
+                        .changes
+                        .iter()
+                        .filter(|c| Path::new(&c.path).starts_with(&entry.path))
+                        .peekable();
+                    if changes.peek().is_none() {
+                        println!("  {role}  {path}  (unchanged)");
+                    }
+                    for change in changes {
+                        println!(
+                            "  {role}  {}  {}",
+                            safe_text(&change.kind),
+                            safe_text(&change.path)
+                        );
+                    }
+                }
+            }
+        }
         if verbose {
             if !matches!(
                 agent.outcome,
@@ -324,7 +406,11 @@ impl Report<'_> {
             self.print_files(true);
         }
         if self.changed > 0 && self.manual == 0 {
-            println!("\nNo files require manual review.");
+            if agent.generators.is_empty() {
+                println!("\nNo files require manual review.");
+            } else {
+                println!("\nNo remaining crate changes. Review the generator information above.");
+            }
         } else if self.changed == 1 {
             println!("\n1 file requires manual review");
             self.print_files(false);

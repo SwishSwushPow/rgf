@@ -619,7 +619,7 @@ fi"#,
 if [ "$1" = auth ]; then exit; fi
 echo agent >> "$FIXTURE/calls"
 mkdir repo
-echo '{"outcome":"complete","summary":"generated","generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
+echo '{"outcome":"complete","summary":"generated","generators":[{"name":"tool","details":"local","paths":[{"role":"source","path":"tool"}],"outputs":["generated.rs"]}],"generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
 echo 'jq -jr .new ../request.json > generated.rs' > generate.sh"#,
     );
     script(
@@ -646,6 +646,8 @@ esac"#,
     let run = |version: &str, extra: &[&str]| {
         let r = report(d, cli(d).arg(version).args(extra), 0);
         assert_eq!(r["matched"], 1);
+        assert_eq!(r["finding"]["generators"][0]["name"], "tool");
+        assert_eq!(r["generator_comparison"]["changes"], json!([]));
         assert!(r["manual"].as_u64().unwrap() > 0);
     };
     run("2.0.0", &[]);
@@ -716,6 +718,80 @@ fn output_names_follow_filesystem_case_rules() {
             fs::read_to_string(d.join("RESULT"))
                 .unwrap()
                 .starts_with("diff")
+        );
+    }
+}
+
+#[test]
+fn generator_diff_uses_literal_paths_and_release_trees() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = Command::new("bash")
+        .current_dir(dir.path())
+        .env("GUEST", concat!(env!("CARGO_MANIFEST_DIR"), "/guest"))
+        .arg("-ec")
+        .arg(r#"
+git init -q repo
+cd repo
+git config user.name test
+git config user.email test@example.org
+mkdir 'tools [a]'
+echo old > 'tools [a]/generate'
+echo old > unrelated
+git add .
+git commit -qm old
+old=$(git rev-parse HEAD)
+echo new > 'tools [a]/generate'
+echo new > unrelated
+git commit -qam new
+new=$(git rev-parse HEAD)
+cd ..
+jq -n --arg old "$old" --arg new "$new" '
+{old_source:{commit:$old,repository:"local",dirty:false},
+ source:{commit:$new,repository:"local",dirty:false},
+ changes:[{path:"out",kind:"modified"}]}' > request.json
+echo '{"outcome":"complete","summary":"ok","generated":["out"],"uncertain":[],"evidence":"docs","generators":[{"name":"tool","details":"local","outputs":["out"],"paths":[{"role":"source","path":"tools [a]"}]}]}' > plan.json
+jq --slurpfile request request.json -esf "$GUEST/plan.jq" plan.json
+bash "$GUEST/compare.sh" request.json "$new"
+jq -e '. == [{"kind":"M","path":"tools [a]/generate"}]' changes.json
+grep -q '^+new' generator.patch
+! grep -q unrelated generator.patch
+if bash "$GUEST/compare.sh" request.json "$old"; then exit 1; fi
+"#).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
+fn exports_generator_patch_separately_and_preserves_unknown() {
+    let dir = registry(true);
+    let d = dir.path();
+    let mut finding: Value = serde_json::from_str(RESULT).unwrap();
+    finding["generators"] = json!([{"name":"tool","details":"local","outputs":["generated.rs"],"paths":[{"role":"source","path":"tools"}]}]);
+    write_backend(
+        d,
+        &format!(
+            r#"
+echo '{finding}' > "$2/result.json"
+echo '[{{"kind":"M","path":"tools/build"}}]' > "$2/generator-changes.json"
+echo upstream > "$2/generator.patch"
+"#
+        ),
+    );
+    for (version, known) in [("2.0.0", true), ("3.0.0", false)] {
+        let r = report(
+            d,
+            cli(d).args([
+                version,
+                "--backend",
+                "./agent",
+                "--generator-diff",
+                "generator.patch",
+            ]),
+            2,
+        );
+        assert_eq!(r["generator_comparison"].is_object(), known);
+        assert_eq!(
+            fs::read_to_string(d.join("generator.patch")).unwrap(),
+            "upstream\n"
         );
     }
 }
