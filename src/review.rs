@@ -126,6 +126,8 @@ pub struct Report<'a> {
     pub generated: usize,
     pub matched: usize,
     pub manual: usize,
+    pub mismatched: usize,
+    pub missing: usize,
     pub files: Vec<FileResult<'a>>,
 }
 
@@ -207,6 +209,11 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
         finding,
         changed: files.len(),
         manual: files.len() - matched,
+        mismatched: files
+            .iter()
+            .filter(|f| f.status == Status::Mismatch)
+            .count(),
+        missing: files.iter().filter(|f| f.status == Status::Missing).count(),
         matched,
         files,
     })
@@ -222,7 +229,22 @@ impl Report<'_> {
             "{}  {} → {}\n{} changed, {} identified as generated, {} byte-identical, {} require manual review",
             self.name, self.old, self.new, self.changed, self.generated, self.matched, self.manual
         );
-        println!("{:?}  {:?}", self.finding.outcome, self.finding.summary);
+        if self.generated > 0 {
+            if self.generated == self.matched {
+                println!("All identified generated files match.")
+            } else {
+                println!(
+                    "{} mismatched, {} missing, {} failed",
+                    self.mismatched,
+                    self.missing,
+                    self.generated - self.matched - self.mismatched - self.missing
+                )
+            }
+        }
+        println!(
+            "Agent outcome  {:?}  {:?}",
+            self.finding.outcome, self.finding.summary
+        );
         if let Some(rev) = &self.finding.revision {
             println!("Checkout  {rev}")
         }
