@@ -24,6 +24,35 @@ A noninteractive run needs authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
+## Inspecting a past review
+
+After a backend run, the CLI prints the path to a private directory under
+`$XDG_CACHE_HOME/rgf/reviews/<crate>/` (default `~/.cache/rgf/reviews/<crate>/`).
+Each run gets its own directory, including partial reviews and cache hits.
+Identical releases and `--diff-only` skip history.
+
+- `request.json` records the release pair, source revisions and changed paths.
+- `report.json` contains the findings, evidence and per-file results. Check
+  `finding.evidence` for attempted setup commands and errors.
+- `verify.sh`, when available, contains the verification script. Inspect
+  it as text. Never run it on the host.
+- `agent.jsonl` records tool calls from the bundled Claude agent when
+  available. Match calls to results by ID. Bash descriptions and error
+  flags help identify failed attempts. Login, full arguments, raw tool
+  output and the conversation are excluded from this event stream.
+
+The agent may fetch official tools and historical inputs and extract
+dependencies locally in the guest without sudo. It should include setup
+in the script for fresh VMs. An unpinned tool version can be tried and
+reported as tested. The host still requires an exact byte match.
+
+History is best effort. A failure may leave only some artifacts. Guest
+files over 8 MiB are skipped. Treat these files as untrusted and potentially
+sensitive, including agent descriptions and backend errors. Inspect them
+before sharing. Delete old run directories when no longer needed.
+`--no-history` disables this recording independently of the recipe cache.
+Use both `--no-history` and `--no-cache` to disable both.
+
 ## Reviewing vendored code
 
 The default agent also checks added or modified third-party files, such as

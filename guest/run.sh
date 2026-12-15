@@ -5,7 +5,12 @@ output=$1
 work=$(mktemp -d)
 cd "$work"
 cp "$input/request.json" .
-RGF_INPUT="$input" bash "$input/agent.sh" request.json "$input/prompt.md"
+if [[ -f "$input/history" ]]; then
+    RGF_ACTIVITY="$output/agent.jsonl"
+else
+    unset RGF_ACTIVITY
+fi
+RGF_ACTIVITY="${RGF_ACTIVITY:-}" RGF_INPUT="$input" bash "$input/agent.sh" request.json "$input/prompt.md"
 
 # Use the immutable request to resolve candidates, never agent-provided paths.
 jq --slurpfile request "$input/request.json" -esf "$input/plan.jq" plan.json >/dev/null
@@ -30,6 +35,7 @@ if jq -e '.outcome != "failed" and (.generated + [.vendored[]?.path] | length > 
     test -n "$revision"
     test -s generate.sh
     cp generate.sh command.txt
+    if [[ -f "$input/history" ]]; then cp command.txt "$output/verify.sh" || echo "Could not retain script" >&2; fi
     subdir=$(jq -r '.source.path_in_vcs' "$request")
     root=$(realpath -e repo)
     base=$(realpath -e "$root/$subdir")

@@ -1,5 +1,6 @@
 mod backend;
 mod cache;
+mod history;
 mod package;
 mod patch;
 mod review;
@@ -37,6 +38,9 @@ struct Args {
     /// Skip reading and updating the verification script cache
     #[arg(long)]
     no_cache: bool,
+    /// Do not keep a local review history for this run
+    #[arg(long)]
+    no_history: bool,
     /// Save the returned verification script for inspection (new file only)
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
     save_script: Option<PathBuf>,
@@ -198,6 +202,12 @@ fn main() -> Result<ExitCode> {
             )?,
         }
     };
+    if !args.no_history && !args.diff_only && !request.changes.is_empty() {
+        match history::save(&request, &report, tmp.path()) {
+            Ok(dir) => eprintln!("Review history saved in {}", dir.display()),
+            Err(error) => eprintln!("Could not save review history: {error:#}"),
+        }
+    }
     report.print(args.verbose);
     let generator_patch = match (&report.generator_comparison, args.generator_diff.as_deref()) {
         (Some(comparison), destination) if !comparison.patch.is_empty() => {

@@ -34,14 +34,18 @@ fn location(args: &Args, r: &Request) -> Option<PathBuf> {
     {
         return None;
     }
-    let base = env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::home_dir().map(|p| p.join(".cache")))?;
     Some(
-        base.join("rgf/v1")
+        base()?
+            .join("rgf/v1")
             .join(format!("{}.json", r.name.to_ascii_lowercase())),
     )
+}
+
+pub fn base() -> Option<PathBuf> {
+    env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::home_dir().map(|p| p.join(".cache")))
 }
 
 fn load(path: &Path, r: &Request) -> Option<Finding> {

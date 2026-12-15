@@ -251,6 +251,9 @@ pub fn execute(
         fs::read(&args.agent).with_context(|| format!("reading agent script {:?}", args.agent))?
     };
     let login = declares(agent.as_slice(), b"# rgf: login-v1")?;
+    if !args.no_history {
+        fs::write(input.join("history"), [])?;
+    }
     let manifest = input.join("request.json");
     fs::write(&manifest, serde_json::to_vec_pretty(request)?)?;
     fs::write(

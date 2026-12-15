@@ -19,9 +19,34 @@ outputs as a substitute for generation.
    commit and original path. Classify direct copies as vendored even if the
    dependency itself generated them. If the origin or version is unclear or
    unavailable, mark the path uncertain, explain why and report partial.
+   For each known generator, try to run it even when the exact tool
+   version, target or procedure is undocumented. Check workspace lockfiles,
+   build scripts, feature flags, CI and release history. Resolve compatible
+   versions experimentally and report what actually ran, distinguishing
+   tested versions from upstream pins. Seek historical inputs in official
+   versioned archives when different outputs need different headers.
+   A missing system package is not by itself a blocker. Check installed
+   libraries and search paths. Without sudo, you may download official
+   packages for this VM and extract them and dependencies into a temporary
+   directory, or install tools under a private prefix. Verify releases with
+   available checksums. For example, bindgen can use a locally extracted
+   libclang via LIBCLANG_PATH and LD_LIBRARY_PATH. On Debian 13 a working
+   example for loading libclang is to run in a private temporary directory:
+     apt-get download libclang1-19 libllvm19 libclang-common-19-dev libz3-4
+     for f in *.deb; do dpkg-deb -x "$f" local; done
+     export LIBCLANG_PATH="$PWD/local/usr/lib/llvm-19/lib"
+     export LD_LIBRARY_PATH="$PWD/local/usr/lib/$(gcc -dumpmachine)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+   Adapt to available packages and check transitive dependencies. Keep setup
+   local to the VM. Never change system configuration. Try a reasonable alternative
+   after a failure. Record attempted commands, errors and remaining blockers
+   in evidence before declaring outputs unreproduced. Avoid secrets.
 3. For reproducible candidates write ./generate.sh, a noninteractive Bash
    script run by the harness from the repo root with bash -eu -o pipefail.
-   You can test commands in the VM. Include necessary preparation. Before
+   You can test commands in the VM. Include all dependency
+   downloads, extraction and environment setup in generate.sh so it runs
+   in a fresh VM without files or environment left by your investigation.
+   Test it with candidates removed in a disposable copy when practical.
+   If a generator still fails, preserve independent successful checks. Before
    execution the harness DELETES all listed generated and vendored files under
    repo/<source.path_in_vcs>/. Your script must place fresh bytes there.
    For vendored paths fetch the original dependency's official HTTPS release

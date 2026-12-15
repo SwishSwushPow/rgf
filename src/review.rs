@@ -259,7 +259,7 @@ pub struct Report<'a> {
 }
 
 // Never follow links or block on special files.
-fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     let f = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

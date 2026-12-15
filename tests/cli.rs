@@ -1061,3 +1061,136 @@ fi
         }
     }
 }
+
+#[test]
+fn review_history_keeps_script_and_filtered_activity_with_opt_out() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("claude"),
+        r#"
+if [ "$1" = auth ]; then echo secret-auth; exit; fi
+mkdir repo
+echo '{"outcome":"partial","generated":["added"],"unreproduced":["missing"],"uncertain":[],"summary":"partial","evidence":"missing header"}' > plan.json
+echo 'printf file > added' > generate.sh
+case "$*" in
+    *stream-json*) cat <<'EVENTS'
+{"type":"system","session_id":"secret-session"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"bad","name":"Bash","input":"secret-invalid"}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"secret-text"},{"type":"tool_use","id":"a","name":"Bash","input":{"description":"Locate libclang","command":"secret-command"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"secret-output"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Bash","input":{"description":"Extract local library"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"secret-output"}]}}
+{"type":"result","result":"agent finished"}
+EVENTS
+    ;;
+esac
+"#,
+    );
+    let parent = d.join("cache/rgf/reviews/demo");
+    report(
+        d,
+        cli(d).env("TMPDIR", d).args(["2.0.0", "--no-history"]),
+        2,
+    );
+    assert!(!parent.exists());
+    let out = cli(d)
+        .env("TMPDIR", d)
+        .args(["2.0.0", "--verbose", "--no-cache"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("agent finished"));
+    let history = fs::read_dir(&parent)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&*history.to_string_lossy()));
+    assert_eq!(
+        fs::metadata(&history).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::read(history.join("report.json")).unwrap(),
+        fs::read(d.join("out.json")).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(history.join("verify.sh")).unwrap(),
+        "printf file > added\n"
+    );
+    assert!(history.join("request.json").is_file());
+    let log = fs::read_to_string(history.join("agent.jsonl")).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["description"], "Locate libclang");
+    assert_eq!(events[1]["failed"], true);
+    assert_eq!(events[2]["description"], "Extract local library");
+    assert_eq!(events[3]["failed"], false);
+    assert!(!log.contains("secret"));
+}
+
+#[test]
+fn failed_review_preserves_available_artifacts_without_following_links() {
+    let dir = fixture();
+    let d = dir.path();
+    backend(
+        d,
+        r#"echo 'exit 1' > "$2/verify.sh"
+ln -s /etc/hosts "$2/agent.jsonl"
+exit 1"#,
+        2,
+    );
+    let history = fs::read_dir(d.join("cache/rgf/reviews/demo"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read_to_string(history.join("verify.sh")).unwrap(),
+        "exit 1\n"
+    );
+    assert!(!history.join("agent.jsonl").exists());
+    assert!(history.join("report.json").is_file());
+}
+
+#[test]
+fn history_rejects_raw_events_in_replaced_guest_log() {
+    let dir = fixture();
+    let d = dir.path();
+    backend(
+        d,
+        r#"cat > "$2/agent.jsonl" <<'EVENTS'
+{"type":"user","message":"secret"}
+{"id":"a","tool":"Bash","description":"Lookup","command":"secret"}
+{"id":"a","failed":{"content":"secret"}}
+{"id":"b","tool":"Read","description":null}
+invalid-secret
+{"id":"b","failed":true}
+EVENTS
+exit 1"#,
+        2,
+    );
+    let history = fs::read_dir(d.join("cache/rgf/reviews/demo"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = fs::read_to_string(history.join("agent.jsonl")).unwrap();
+    assert_eq!(
+        log,
+        concat!(
+            r#"{"id":"b","tool":"Read","description":null}"#,
+            "\n",
+            r#"{"id":"b","failed":true}"#,
+            "\n"
+        )
+    );
+}
