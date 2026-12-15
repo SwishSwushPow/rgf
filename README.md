@@ -39,8 +39,8 @@ equality, while the agent selects the source and checks available digests.
 The comparison covers the new release only. It does not audit changes
 between dependency releases.
 
-Reviews with vendored candidates do not save a generation recipe. Use
-`--no-cache` to force discovery if a previous generation recipe exists.
+Vendored and generated files can share a [cached recipe](#reusing-verification-scripts).
+Use `--no-cache` to force discovery of newly added files.
 
 ## Reviewing generators
 
@@ -73,14 +73,30 @@ Discovery can miss inputs. If outputs change without corresponding upstream
 changes, check the toolchain and untracked inputs. Generator findings are
 advisory and do not affect the crate patch or exit status.
 
-## Reusing generation scripts
+## Reusing verification scripts
 
 With the bundled sendit backend and Claude agent, a complete investigation
 that reproduces every candidate byte for byte saves one recipe per crate in
 `$XDG_CACHE_HOME/rgf/v1/<crate>.json` (default `~/.cache/rgf/v1/`). This
 requires an HTTPS repository and a clean checkout at the recorded commit.
-The recipe contains generator metadata, the Bash script, repository, crate directory and output
-paths. Treat the script as untrusted.
+The recipe contains generator metadata, original vendored source records,
+the Bash script, repository, crate directory and output paths. Treat the
+script as untrusted.
+
+For vendored files, the script must resolve the dependency from the current
+checkout and fetch original bytes on each run. The harness passes a JSON
+array of selected package paths in the file named by `RGF_VENDORED_PATHS`.
+The script writes the corresponding array of source records to the file
+named by `RGF_VENDORED_OUT` using the [plan format](guest/prompt.md).
+The first run must agree with the investigation. A one-off script that
+omits this output can still verify files but cannot seed a recipe.
+
+On replay, `finding.vendored` reports the freshly returned URLs, versions
+and paths. The original records stay in the cache. Missing or invalid
+records, changed candidate sets within the script, and byte mismatches
+trigger a fresh investigation. As on the first run, inspect the script
+to check how it selects releases and verifies downloads. The host checks
+the records and file bytes but cannot independently attest to their origin.
 
 Recipes predating structured generator metadata trigger a fresh investigation once.
 On later reviews with the same repository and crate directory, the tool

@@ -16,6 +16,8 @@ struct Recipe {
     repository: String,
     path_in_vcs: String,
     generated: Vec<String>,
+    #[serde(default)]
+    vendored: Vec<review::VendoredFile>,
     // Reinvestigate recipes that predate structured generator metadata.
     structured_metadata: bool,
     generators: Vec<review::Generator>,
@@ -58,7 +60,8 @@ fn load(path: &Path, r: &Request) -> Option<Finding> {
         .map(|c| &c.path)
         .collect();
     recipe.generated.retain(|p| changed.contains(p));
-    if recipe.generated.is_empty() {
+    recipe.vendored.retain(|v| changed.contains(&v.path));
+    if recipe.generated.is_empty() && recipe.vendored.is_empty() {
         return None;
     }
     let mut plan = Finding::empty(
@@ -71,6 +74,7 @@ fn load(path: &Path, r: &Request) -> Option<Finding> {
     });
     plan.generators = recipe.generators;
     plan.generated = recipe.generated;
+    plan.vendored = recipe.vendored;
     plan.command = recipe.command;
     plan.evidence =
         "Cached output paths, checked against the new release at its recorded commit".into();
@@ -88,6 +92,7 @@ fn save(path: &Path, report: &Report) -> Result<()> {
             repository: report.source.repository.clone().unwrap(),
             path_in_vcs: report.source.path_in_vcs.clone(),
             generated: report.finding.generated.clone(),
+            vendored: report.finding.vendored.clone(),
             generators: report.finding.generators.clone(),
             command: report.finding.command.clone(),
         },
@@ -101,7 +106,7 @@ pub fn check<'a>(args: &Args, r: &'a Request, files: &Files, root: &Path) -> Res
     let mut budget = Duration::from_secs(args.timeout);
     let path = location(args, r);
     if let Some(plan) = path.as_deref().and_then(|p| load(p, r)) {
-        eprintln!("Trying cached generation script…");
+        eprintln!("Trying cached verification script…");
         let attempt = tempfile::tempdir_in(root)?;
         if let backend::Attempt::Finished =
             backend::execute(args, r, attempt.path(), Some(&plan), &mut budget)?
@@ -110,6 +115,13 @@ pub fn check<'a>(args: &Args, r: &'a Request, files: &Files, root: &Path) -> Res
             && report.finding.revision == r.source.commit
             && report.finding.generated == plan.generated
             && report.finding.command == plan.command
+            && (plan.vendored.is_empty() || report.finding.resolved_vendored)
+            && report
+                .finding
+                .vendored
+                .iter()
+                .map(|v| &v.path)
+                .eq(plan.vendored.iter().map(|v| &v.path))
         {
             eprintln!("Cached outputs matched. Skipping agent.");
             report.cached_recipe = true;
@@ -122,11 +134,11 @@ pub fn check<'a>(args: &Args, r: &'a Request, files: &Files, root: &Path) -> Res
     if let Some(path) = path
         && !report.incomplete()
         && report.matched > 0
-        && report.vendored == 0
+        && (report.vendored == 0 || report.finding.resolved_vendored)
         && report.finding.revision == r.source.commit
         && let Err(error) = save(&path, &report)
     {
-        eprintln!("Could not cache generation script: {error}");
+        eprintln!("Could not cache verification script: {error}");
     }
     Ok(report)
 }

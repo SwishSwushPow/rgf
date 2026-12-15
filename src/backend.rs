@@ -241,7 +241,7 @@ pub fn execute(
         fs::write(input.join("cached.sh"), &plan.command)?;
         let json = serde_json::json!({
             "outcome": plan.outcome, "summary": plan.summary, "evidence": plan.evidence,
-            "generators": plan.generators, "generated": plan.generated, "uncertain": [], "unreproduced": [],
+            "vendored": plan.vendored, "generators": plan.generators, "generated": plan.generated, "uncertain": [], "unreproduced": [],
         });
         fs::write(input.join("cached.json"), serde_json::to_vec(&json)?)?;
         include_bytes!("../guest/replay.sh").to_vec()

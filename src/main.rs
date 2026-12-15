@@ -34,7 +34,7 @@ struct Args {
     /// Show backend logs, the agent response, evidence and verification commands
     #[arg(short, long)]
     verbose: bool,
-    /// Skip reading and updating the generation script cache
+    /// Skip reading and updating the verification script cache
     #[arg(long)]
     no_cache: bool,
     /// Save the returned verification script for inspection (new file only)

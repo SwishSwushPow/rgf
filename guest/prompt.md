@@ -30,6 +30,19 @@ outputs as a substitute for generation.
    Extract only the original file bytes, with no patches or normalization.
    If generation uses these inputs, ensure the final comparison copies are
    pristine. Never use the crate repository or its releases as their source.
+   Make vendored retrieval reusable across releases when possible. Resolve
+   the version, URL, original path and any checksum from the current checkout
+   on every run, before running build tools. Use tracked update metadata or
+   git show HEAD:<path> for version markers in deleted candidates. Never use
+   checked-in bytes as comparison outputs. Validate pins as data, constrain
+   downloads to the official source and fail on missing or ambiguous pins.
+   The harness supplies RGF_VENDORED_PATHS, a file with a JSON array of
+   package paths selected for this run (possibly a subset or empty).
+   Write one JSON array to "$RGF_VENDORED_OUT" with exactly those paths,
+   using the vendored record format below and the actual values used to
+   fetch them. On the first run these must agree with plan.json. Never read
+   cached versions from the plan. If only a one-off check is possible, omit
+   this output and explain the limitation. This disables caching.
    For generated paths run the generator.
    Never restore them from Git, caches, preexisting outputs or release files.
    Do not change the checkout revision. Leave tracked files clean after

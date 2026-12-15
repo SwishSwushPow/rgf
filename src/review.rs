@@ -64,7 +64,7 @@ pub struct GeneratorPath {
     pub path: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VendoredFile {
     pub path: String,
@@ -82,6 +82,9 @@ pub struct Finding {
     pub generated: Vec<String>,
     #[serde(default)]
     pub vendored: Vec<VendoredFile>,
+    /// The script supplied current provenance for every vendored candidate.
+    #[serde(default)]
+    pub resolved_vendored: bool,
     #[serde(default)]
     pub unreproduced: Vec<String>,
     pub uncertain: Vec<String>,
@@ -99,6 +102,7 @@ impl Finding {
             revision: None,
             generated: vec![],
             vendored: vec![],
+            resolved_vendored: false,
             uncertain: vec![],
             unreproduced: vec![],
             generators: vec![],

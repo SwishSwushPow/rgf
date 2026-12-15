@@ -24,6 +24,7 @@ if jq -e 'any(.generators[]?.paths[]?; true)' plan.json >/dev/null; then
         echo "Generator comparison unavailable for these revisions or paths" >&2
     fi
 fi
+resolved=false
 : > command.txt
 if jq -e '.outcome != "failed" and (.generated + [.vendored[]?.path] | length > 0)' plan.json >/dev/null; then
     test -n "$revision"
@@ -41,8 +42,31 @@ if jq -e '.outcome != "failed" and (.generated + [.vendored[]?.path] | length > 
         [[ "$(realpath -m "$base/$path")" == "$base/$path" ]]
         rm -f -- "$base/$path"
     done < candidates
+    # Give the script only the selected package paths, never stale source pins.
+    jq '[.vendored[]?.path]' plan.json > vendored-paths.json
+    provenance=$(mktemp "$work/provenance.XXXXXXXX")
+    export RGF_VENDORED_PATHS="$work/vendored-paths.json" RGF_VENDORED_OUT="$provenance"
     if (cd repo && bash -eu -o pipefail ../generate.sh) </dev/null; then
         [[ "$revision" == "$(git -C repo rev-parse --verify HEAD)" ]]
+        if [[ -s "$provenance" ]]; then
+            # Keep candidate membership and order fixed. Discovery must agree
+            # with the plan. Replay may resolve a different dependency release.
+            replay=false
+            if [[ -f "$input/cached.json" ]]; then replay=true; fi
+            jq -e --slurpfile records "$provenance" --argjson replay "$replay" '
+                if ($records | length) != 1 or ($records[0] | type) != "array"
+                then error("expected one vendored array") else . end |
+                .vendored //= [] |
+                ($records[0] | INDEX(.path)) as $by_path |
+                (.vendored | map($by_path[.path])) as $current |
+                if ($records[0] | length) != (.vendored | length) or
+                   ($current | any(. == null)) or (($replay | not) and $current != .vendored)
+                then error("vendored records disagree with plan")
+                else .vendored = $current end' plan.json > resolved.json
+            jq --slurpfile request "$request" -esf "$input/plan.jq" resolved.json >/dev/null
+            mv resolved.json plan.json
+            resolved=true
+        fi
         while IFS=$'\t' read -r id path; do
             file="$base/$path"
             if [[ -f "$file" && "$(realpath -e "$file")" == "$file" ]]; then
@@ -56,5 +80,5 @@ if jq -e '.outcome != "failed" and (.generated + [.vendored[]?.path] | length > 
         mv failed.json plan.json
     fi
 fi
-jq --arg rev "$revision" --rawfile cmd command.txt \
-    '. + {revision:(if $rev=="" then null else $rev end),command:$cmd}' plan.json > "$output/result.json"
+jq --argjson resolved "$resolved" --arg rev "$revision" --rawfile cmd command.txt \
+    '. + {resolved_vendored:$resolved,revision:(if $rev=="" then null else $rev end),command:$cmd}' plan.json > "$output/result.json"

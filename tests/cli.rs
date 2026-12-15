@@ -665,7 +665,7 @@ esac"#,
 }
 
 #[test]
-fn compares_vendored_sources_without_caching_the_dependency_version() {
+fn one_off_vendored_checks_do_not_seed_recipes() {
     let dir = registry(true);
     let d = dir.path();
     mock_guest(d);
@@ -744,6 +744,18 @@ echo 'jq -jr .new ../request.json > generated.rs' > generate.sh"#,
     run("3.0.0", &[]);
     let path = d.join("cache/rgf/v1/demo.json");
     let original = fs::read_to_string(&path).unwrap();
+    // A mixed recipe can also run when only its generated output changed.
+    let mut mixed: Value = serde_json::from_str(&original).unwrap();
+    mixed["vendored"] = json!([{"path":"Cargo.toml","source":"https://example.org/lib.zip","version":"1","upstream_path":"lib.c"}]);
+    let command = mixed["command"].as_str().unwrap().to_owned();
+    for records in ["[]", &mixed["vendored"].to_string()] {
+        mixed["command"] = json!(format!(
+            "{command}\njq -e 'length == 0' \"$RGF_VENDORED_PATHS\"\necho '{records}' > \"$RGF_VENDORED_OUT\""
+        ));
+        fs::write(&path, mixed.to_string()).unwrap();
+        run("3.0.0", &[]);
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
     let mut legacy: Value = serde_json::from_str(&original).unwrap();
     legacy
         .as_object_mut()
@@ -762,7 +774,7 @@ echo 'jq -jr .new ../request.json > generated.rs' > generate.sh"#,
     run("3.0.0", &["--no-cache"]);
     assert_eq!(
         fs::read_to_string(d.join("calls")).unwrap(),
-        "agent\nreplay\nagent\nreplay\nagent\nagent\n"
+        "agent\nreplay\nreplay\nreplay\nagent\nagent\nreplay\nagent\nagent\n"
     );
 }
 
@@ -955,5 +967,97 @@ echo upstream > "$2/generator.patch"
             .unwrap();
         assert!(read.status.success());
         assert_eq!(read.stdout, b"upstream\n");
+    }
+}
+
+#[test]
+fn vendored_replay_resolves_current_sources_and_falls_back_on_failure() {
+    for mixed in [false, true] {
+        let dir = registry(true);
+        let d = dir.path();
+        mock_guest(d);
+        fs::write(d.join("lib-1.c"), "2.0.0").unwrap();
+        fs::write(d.join("lib-2.c"), "3.0.0").unwrap();
+        script(
+            &d.join("claude"),
+            r#"
+if [ "$1" = auth ]; then exit; fi
+echo agent >> "$FIXTURE/calls"
+mkdir repo
+jq -r .source.commit request.json > repo/revision
+cat > generate.sh <<'SCRIPT'
+case "$(cat revision)" in
+    a*) version=1 ;;
+    b*) version=2 ;;
+    *) exit 1 ;;
+esac
+jq --arg v "$version" 'map({path:.,source:("https://example.org/lib-"+$v+".zip"),version:$v,upstream_path:("lib-"+$v+"/lib.c")})' "$RGF_VENDORED_PATHS" > "$RGF_VENDORED_OUT"
+cp "$FIXTURE/lib-$version.c" "other file"
+if test "$MIXED" = yes; then jq -jr .new ../request.json > generated.rs; fi
+if test -f ../is-agent; then exit 0; fi
+case "$FAULT" in
+    missing) : > "$RGF_VENDORED_OUT" ;;
+    invalid) echo '[]' > "$RGF_VENDORED_OUT" ;;
+    mismatch) printf changed > "other file" ;;
+esac
+SCRIPT
+touch is-agent
+echo '["other file"]' > paths
+(cd repo && RGF_VENDORED_PATHS=../paths RGF_VENDORED_OUT=../records bash -eu ../generate.sh)
+jq -n --slurpfile records records --arg mixed "$MIXED" '{outcome:"complete",summary:"library",evidence:"checkout pin",generated:(if $mixed=="yes" then ["generated.rs"] else [] end),vendored:$records[0],uncertain:[]}' > plan.json
+if test "$FAULT" = conflict; then
+    jq '.vendored[0].version = "wrong"' plan.json > conflict.json
+    mv conflict.json plan.json
+fi
+"#,
+        );
+        let run = |release: &str, fault: &str, cached: bool| {
+            let r = report(
+                d,
+                cli(d)
+                    .env("TMPDIR", d)
+                    .env("MIXED", if mixed { "yes" } else { "no" })
+                    .env("FAULT", fault)
+                    .arg(release),
+                0,
+            );
+            let v = if release == "2.0.0" { "1" } else { "2" };
+            assert_eq!(r["cached_recipe"], cached);
+            assert_eq!(r["matched"], 1 + usize::from(mixed));
+            assert_eq!(r["finding"]["resolved_vendored"], true);
+            assert_eq!(
+                r["finding"]["vendored"][0],
+                json!({"path":"other file","version":v,"source":format!("https://example.org/lib-{v}.zip"),"upstream_path":format!("lib-{v}/lib.c")})
+            );
+        };
+        if !mixed {
+            let r = report(
+                d,
+                cli(d)
+                    .env("TMPDIR", d)
+                    .env("MIXED", "no")
+                    .env("FAULT", "conflict")
+                    .arg("2.0.0"),
+                2,
+            );
+            assert_eq!(r["finding"]["outcome"], "failed");
+            assert!(!d.join("cache/rgf/v1/demo.json").exists());
+            fs::write(d.join("calls"), "").unwrap();
+        }
+        run("2.0.0", "", false);
+        run("3.0.0", "", true);
+        assert_eq!(
+            fs::read_to_string(d.join("calls")).unwrap(),
+            "agent\nreplay\n"
+        );
+        if mixed {
+            for fault in ["missing", "invalid", "mismatch"] {
+                run("3.0.0", fault, false);
+            }
+            assert_eq!(
+                fs::read_to_string(d.join("calls")).unwrap(),
+                "agent\nreplay\nreplay\nagent\nreplay\nagent\nreplay\nagent\n"
+            );
+        }
     }
 }
