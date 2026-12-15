@@ -170,6 +170,7 @@ pub fn bundled(name: &Path) -> Option<&'static [u8]> {
     match name.to_str()? {
         "sendit" => Some(include_bytes!("../backends/sendit.sh")),
         "docker" => Some(include_bytes!("../backends/docker.sh")),
+        "podman" => Some(include_bytes!("../backends/podman.sh")),
         _ => None,
     }
 }

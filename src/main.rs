@@ -28,7 +28,7 @@ struct Args {
     #[arg(required_unless_present_any=["export_backend","export_agent"])]
     new: Option<String>,
     /// Print the bundled host backend script and exit
-    #[arg(long, exclusive=true, value_parser=["sendit", "docker"])]
+    #[arg(long, exclusive=true, value_parser=["sendit", "docker", "podman"])]
     export_backend: Option<String>,
     /// Print the bundled guest agent script and exit
     #[arg(long, exclusive = true, value_enum)]
@@ -54,7 +54,7 @@ struct Args {
     /// Save the generator patch here instead of a temporary file
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
     generator_diff: Option<PathBuf>,
-    /// Host backend (sendit, docker) or trusted program path
+    /// Host backend (sendit, docker, podman) or trusted program path
     #[arg(long, default_value = "sendit", conflicts_with = "diff_only")]
     backend: PathBuf,
     /// Guest agent (claude, codex or opencode) or Bash script path

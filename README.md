@@ -109,6 +109,25 @@ Remote daemons and user namespace remapping are unsupported.
 To try Docker without agent login, add `--backend docker` to the
 [scripted example](#reviewing-changes) below.
 
+### Podman
+
+Use `--backend podman` with rootless Podman to run each attempt in a
+disposable container. On macOS, start your Podman machine and choose a
+shared temporary directory such as `TMPDIR="$HOME"` for the review.
+
+Build the same [review image](backends/Dockerfile) from the repository
+root with Podman. Leave `REVIEW_UID` at its default of 1000 because the
+backend maps the invoking user to UID/GID 1000 inside the container.
+
+```sh
+podman build -t localhost/rgf:latest backends
+review-generated-files windows-sys 0.61.2 0.101.0 --backend podman
+```
+
+Set `RGF_PODMAN_IMAGE` to use another local image. Reviews never pull
+images. Provide the tools listed above on PATH and a writable home for
+UID/GID 1000.
+
 ## Inspecting a past review
 
 After a backend run, the CLI prints the path to a private directory under
@@ -189,7 +208,7 @@ advisory and do not affect the crate patch or exit status.
 
 ## Reusing verification scripts
 
-With either bundled backend, all agents share the same verification
+With any bundled backend, all agents share the same verification
 cache, including custom scripts selected with `--agent FILE`. A complete investigation
 that reproduces every candidate byte for byte saves one recipe per crate in
 `$XDG_CACHE_HOME/rgf/v1/<crate>.json` (default `~/.cache/rgf/v1/`). This
@@ -314,13 +333,14 @@ read-only directory with the request and driver. A separate writable result
 directory is discarded after the review. Only this temporary VM is stopped
 and reset. After a hard crash, inspect `sendit list` for orphaned VMs.
 
-Docker uses a fresh container per attempt. It bind mounts only the temporary
-input directory (read-only) and result directory (writable). The container
-shares its Linux host's kernel and uses Docker's default network, which can
-reach host and LAN services. Use a dedicated Docker environment for untrusted
-code. Check the image and daemon configuration for secrets or extra mounts.
-After a hard crash, inspect `docker ps -a --filter label=rgf.review` for
-leftover containers.
+Docker and Podman use a fresh container per attempt. Each backend mounts
+only the temporary input directory (read-only) and result directory
+(writable). The container shares its Linux host's kernel and uses the
+runtime's default network, which can reach host and LAN services. Use a
+dedicated environment for untrusted code. Check the image and runtime
+configuration for secrets or extra mounts. After a hard crash, inspect
+`docker ps -a --filter label=rgf.review` or `podman ps -a --filter label=rgf.review`
+for leftover containers.
 
 All bundled agents run without interactive permission prompts **inside
 the guest**. Codex uses `exec --dangerously-bypass-approvals-and-sandbox`
@@ -334,7 +354,8 @@ the agent or upstream code. Never run returned scripts directly on the host.
 
 ## Choosing and exporting integrations
 
-The binary embeds the [sendit](backends/sendit.sh) and [Docker](backends/docker.sh) backends and the
+The binary embeds the [sendit](backends/sendit.sh), [Docker](backends/docker.sh) and
+[Podman](backends/podman.sh) backends and the
 [Claude Code](agents/claude.sh), [Codex](agents/codex.sh) and
 [OpenCode](agents/opencode.sh) agents.
 Installation needs no separate script files. These commands select the same
@@ -388,7 +409,7 @@ noninteractive agents.
 
 **Only use trusted host programs.** Never run the agent, generated script
 or upstream code directly on the host. Use `./` for local backend paths.
-Bare names other than `sendit` and `docker` use executable lookup on PATH.
+Bare names other than `sendit`, `docker` and `podman` use executable lookup on PATH.
 
 Each invocation gets two absolute path arguments, the request JSON and the
 output directory. Put `# rgf: lifecycle-v1` on line one or two of

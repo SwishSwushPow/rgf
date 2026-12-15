@@ -1760,3 +1760,62 @@ esac"#,
         }
     }
 }
+
+#[test]
+fn podman_uses_private_container_id_and_cleans_up_after_failed_start() {
+    let dir = fixture();
+    let d = dir.path();
+    let backend = export(d, "--export-backend", "podman");
+    assert_eq!(backend, include_bytes!("../backends/podman.sh"));
+    fs::write(d.join("exported"), backend).unwrap();
+    script(
+        &d.join("podman"),
+        r#"
+cid=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+echo "$1" >> phases
+case "$1" in
+    run)
+        test "$3" = --cidfile
+        test "$4" = "$RGF_STATE/container.id"
+        test "$6" = --label
+        echo "$7" > label
+        test "$8" = --http-proxy=false
+        test "$9" = --image-volume=ignore
+        case "$*" in
+            *"$RGF_INPUT:/mnt/input:ro,Z"*"${RGF_INPUT%/*}/output:/mnt/result:rw,Z"*"custom infinity") ;;
+            *) exit 1 ;;
+        esac
+        test "$FAIL" != early || exit 1
+        echo "$cid" > "$4"
+        test "$FAIL" = no ;;
+    exec)
+        test "$*" = "exec $cid bash ./run.sh /mnt/result"
+        cd "$RGF_INPUT"
+        exec bash ./run.sh "$RGF_INPUT/../output" ;;
+    stop) test "$*" = "stop --time 1 $cid" ;;
+    rm) test "$*" = "rm --force --volumes --filter label=$(cat label)" ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    fs::write(
+        d.join("guest"),
+        r#"echo '{"outcome":"none","summary":"handwritten","generated":[],"uncertain":[],"evidence":"docs"}' > plan.json"#,
+    )
+    .unwrap();
+    for (name, fail, code, phases) in [
+        ("podman", "no", 0, "run\nexec\nstop\nrm\n"),
+        ("podman", "early", 2, "run\nrm\n"),
+        ("./exported", "yes", 2, "run\nstop\nrm\n"),
+    ] {
+        fs::write(d.join("phases"), "").unwrap();
+        report(
+            d,
+            cli(d)
+                .env("RGF_PODMAN_IMAGE", "custom")
+                .env("FAIL", fail)
+                .args(["2.0.0", "--backend", name, "--agent", "./guest"]),
+            code,
+        );
+        assert_eq!(fs::read_to_string(d.join("phases")).unwrap(), phases);
+    }
+}
