@@ -16,7 +16,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "Compare two crates.io releases and check generated files"
+    about = "Compare two crates.io releases and check generated and vendored files"
 )]
 struct Args {
     #[arg(required_unless_present_any=["export_backend","export_agent"])]
@@ -31,13 +31,13 @@ struct Args {
     /// Print the bundled guest agent script and exit
     #[arg(long, exclusive=true, value_parser=["claude"])]
     export_agent: Option<String>,
-    /// Show backend logs, the agent response, evidence and generation commands
+    /// Show backend logs, the agent response, evidence and verification commands
     #[arg(short, long)]
     verbose: bool,
     /// Skip reading and updating the generation script cache
     #[arg(long)]
     no_cache: bool,
-    /// Save the returned generation script for inspection (new file only)
+    /// Save the returned verification script for inspection (new file only)
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
     save_script: Option<PathBuf>,
     /// Write a machine-readable review including every changed file
@@ -65,7 +65,7 @@ struct Args {
 
 fn save_script(path: &Path, script: &str) -> Result<()> {
     if script.trim().is_empty() {
-        eprintln!("No generation script was returned. No script saved.");
+        eprintln!("No verification script was returned. No script saved.");
         return Ok(());
     }
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
@@ -73,7 +73,7 @@ fn save_script(path: &Path, script: &str) -> Result<()> {
     file.persist_noclobber(path)
         .with_context(|| format!("saving script to {}", path.display()))?;
     println!(
-        "Saved generation script for inspection at {}",
+        "Saved verification script for inspection at {}",
         path.display()
     );
     Ok(())

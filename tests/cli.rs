@@ -259,8 +259,39 @@ else
     echo "$BAD_PLAN" > plan.json
 fi"#,
     );
+    for (field, value) in [
+        ("source", "https://"),
+        ("upstream_path", "../lib.c"),
+        ("checksum", "extra"),
+    ] {
+        let mut plan = json!({"outcome":"complete","generated":[],"uncertain":[],"summary":"ok","evidence":"docs",
+            "vendored":[{"path":"added","source":"https://example.org/lib.zip","version":"1","upstream_path":"lib.c"}]});
+        plan["vendored"][0][field] = json!(value);
+        let repaired = report(
+            d,
+            cli(d)
+                .env("BAD_PLAN", plan.to_string())
+                .env("TMPDIR", d)
+                .arg("2.0.0"),
+            0,
+        );
+        assert_eq!(repaired["finding"]["outcome"], "none");
+
+        // Custom backends can bypass the guest validator.
+        plan["revision"] = json!("a".repeat(40));
+        plan["command"] = json!("extract");
+        let rejected = backend(
+            d,
+            &format!(r#"echo '{plan}' > "$2/result.json"; printf file > "$2/0""#),
+            2,
+        );
+        assert_eq!(rejected["manual"], 6);
+        assert_eq!(rejected["finding"]["outcome"], "failed");
+    }
     for bad in [
         "broken",
+        r#"{"outcome":"complete","generated":[],"vendored":[{"path":"added"}],"uncertain":[],"summary":"ok","evidence":"docs"}"#,
+        r#"{"outcome":"complete","generated":["added"],"vendored":[{"path":"added","source":"https://example.org/lib.zip","version":"1","upstream_path":"lib.c"}],"uncertain":[],"summary":"ok","evidence":"docs"}"#,
         r#"{"outcome":"complete","generated":[],"uncertain":[],"summary":"ok","evidence":"docs"}"#,
         r#"{"outcome":"none","generated":[],"uncertain":[],"unreproduced":"bad","summary":"ok","evidence":"docs"}"#,
         r#"{"outcome":"partial","generated":[],"uncertain":["deleted"],"summary":"ok","evidence":"docs"}"#,
@@ -599,10 +630,7 @@ echo '{"outcome":"none","summary":"custom agent","generated":[],"uncertain":[],"
     }
 }
 
-#[test]
-fn cached_script_skips_claude_only_after_byte_verification() {
-    let dir = registry(true);
-    let d = dir.path();
+fn mock_guest(d: &Path) {
     script(
         &d.join("sendit"),
         r#"
@@ -612,15 +640,6 @@ if [ "$3" = ssh ]; then
     cd "$2"
     exec bash ./run.sh "$2/../output"
 fi"#,
-    );
-    script(
-        &d.join("claude"),
-        r#"
-if [ "$1" = auth ]; then exit; fi
-echo agent >> "$FIXTURE/calls"
-mkdir repo
-echo '{"outcome":"complete","summary":"generated","generators":[{"name":"tool","version":"2","source_kind":"external","repository":"https://example.org/tool","inputs":[{"name":"Unicode","version":"18"}],"details":"local","paths":[{"role":"source","path":"tool"}],"outputs":["generated.rs"]}],"generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
-echo 'jq -jr .new ../request.json > generated.rs' > generate.sh"#,
     );
     script(
         &d.join("git"),
@@ -642,6 +661,76 @@ case "$2" in
     /*) echo "${2%/}" ;;
     *) echo "$PWD/$2" ;;
 esac"#,
+    );
+}
+
+#[test]
+fn compares_vendored_sources_without_caching_the_dependency_version() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("claude"),
+        r#"
+if [ "$1" = auth ]; then exit; fi
+mkdir repo
+printf file > repo/added
+echo '{"outcome":"complete","generated":[],"vendored":[{"path":"added","source":"https://example.org/lib.zip","version":"1","upstream_path":"lib.c"}],"uncertain":[],"summary":"bundled library","evidence":"version in build script"}' > plan.json
+if test "$MIXED" = yes; then
+    jq '.generated = ["generated.rs"]' plan.json > mixed.json
+    mv mixed.json plan.json
+fi
+echo 'test ! -e added
+if test "$MIXED" = yes; then printf 2.0.0 > generated.rs; fi
+printf "%s" "$ORIGINAL" > added' > generate.sh"#,
+    );
+    for (original, mixed, code, status) in [
+        ("file", false, 0, "matched"),
+        ("file", true, 0, "matched"),
+        ("different", true, 2, "mismatch"),
+    ] {
+        let r = report(
+            d,
+            cli(d)
+                .env("TMPDIR", d)
+                .env("ORIGINAL", original)
+                .env("MIXED", if mixed { "yes" } else { "no" })
+                .arg("2.0.0"),
+            code,
+        );
+        assert_eq!(r["generated"], usize::from(mixed));
+        assert_eq!(r["matched"], usize::from(mixed) + usize::from(code == 0));
+        assert_eq!(
+            fs::read_to_string(d.join("out.patch"))
+                .unwrap()
+                .contains("b/generated.rs"),
+            !mixed
+        );
+        assert_eq!(r["vendored"], 1);
+        assert_eq!(r["files"][0]["status"], status);
+        assert_eq!(
+            fs::read_to_string(d.join("out.patch"))
+                .unwrap()
+                .contains("b/added"),
+            code == 2
+        );
+        assert!(!d.join("cache/rgf/v1/demo.json").exists());
+    }
+}
+
+#[test]
+fn cached_script_skips_claude_only_after_byte_verification() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("claude"),
+        r#"
+if [ "$1" = auth ]; then exit; fi
+echo agent >> "$FIXTURE/calls"
+mkdir repo
+echo '{"outcome":"complete","summary":"generated","generators":[{"name":"tool","version":"2","source_kind":"external","repository":"https://example.org/tool","inputs":[{"name":"Unicode","version":"18"}],"details":"local","paths":[{"role":"source","path":"tool"}],"outputs":["generated.rs"]}],"generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
+echo 'jq -jr .new ../request.json > generated.rs' > generate.sh"#,
     );
     let run = |version: &str, extra: &[&str]| {
         let r = report(d, cli(d).arg(version).args(extra), 0);

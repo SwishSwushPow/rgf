@@ -1,7 +1,7 @@
 # review-generated-files
 
 Compare the byte contents of two exact crates.io releases and reduce the
-manual review to files that were not successfully regenerated. The older
+manual review to files that could not be reproduced or matched to an upstream dependency. The older
 release is assumed to have already been reviewed.
 
 ## Run
@@ -23,6 +23,24 @@ may be necessary for every review. Claude usage can incur charges.
 A noninteractive run needs authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
+
+## Reviewing vendored code
+
+The default agent also checks added or modified third-party files, such as
+SQLite C sources and headers bundled in a Rust crate. It identifies the
+dependency release or commit and writes a script to fetch the original
+files inside the VM. Only byte-identical copies leave the manual patch.
+Local edits, including line ending changes, stay visible. An unresolved
+origin is reported as uncertain and requires manual review.
+
+Check the reported URL, version and original path under **Vendored sources**.
+Use `--verbose` to inspect the evidence and script. The host verifies byte
+equality, while the agent selects the source and checks available digests.
+The comparison covers the new release only. It does not audit changes
+between dependency releases.
+
+Reviews with vendored candidates do not save a generation recipe. Use
+`--no-cache` to force discovery if a previous generation recipe exists.
 
 ## Reviewing generators
 
@@ -79,7 +97,7 @@ cleanup failures stop the review.
 
 ## Reviewing changes
 
-The report lists byte-identical generated files separately from the paths
+The report lists byte-identical generated and vendored files separately from the paths
 left to review. Only the latter appear in the patch. `A`, `M` and `D` mean
 added, modified and deleted.
 
@@ -130,7 +148,7 @@ entry types fail the review. The sorted diff includes Cargo packaging files.
 Identical releases bypass the backend.
 
 In one disposable VM the agent investigates upstream, checks out the new
-release, identifies outputs and prepares generation instructions. The guest
+release, identifies outputs and prepares generation and retrieval instructions. The guest
 driver records Git HEAD, rejects tracked edits, removes candidate files,
 runs the script and copies
 fresh outputs. The host compares these to the newer published package after
@@ -276,6 +294,12 @@ Write `result.json` in the same directory and exit zero. Example:
 }
 ```
 
+The optional `vendored` array contains one object per comparison, e.g.
+`{"path":"vendor/lib.c","source":"https://example.org/lib-1.zip","version":"1","upstream_path":"src/lib.c"}`.
+Return original bytes using the same change indices as generated files.
+The report counts `vendored` separately from `generated`. Both contribute
+to `matched`, `mismatched` and `missing`.
+
 The optional `generators` array uses the guest plan format. For a successful
 comparison also return `generator-changes.json` (an array of objects like
 `{"kind":"M","path":"tools/build.rs"}`) and `generator.patch`.
@@ -283,7 +307,7 @@ comparison also return `generator-changes.json` (an array of objects like
 Use `complete` with at least one candidate and no uncertainty, `none`
 with all path arrays empty, `partial` for unresolved work or `failed` when no
 outputs can be trusted. List each path at most once. Use full commit IDs
-and include the command when claiming generated files. For an unsuccessful
+and include the command when claiming generated or vendored files. For an unsuccessful
 investigation use a null revision and explain missing inputs in the summary.
 Use the optional `unreproduced` list for known generated paths that could
 not be attempted. They count toward generated totals and stay in the patch.

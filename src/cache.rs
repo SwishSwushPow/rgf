@@ -122,6 +122,7 @@ pub fn check<'a>(args: &Args, r: &'a Request, files: &Files, root: &Path) -> Res
     if let Some(path) = path
         && !report.incomplete()
         && report.matched > 0
+        && report.vendored == 0
         && report.finding.revision == r.source.commit
         && let Err(error) = save(&path, &report)
     {

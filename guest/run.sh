@@ -13,7 +13,7 @@ request=$input/request.json
 revision=$(git -C repo rev-parse --verify HEAD 2>/dev/null || true)
 if [[ -n "$revision" ]] && ! git -C repo diff --quiet HEAD --; then
     jq '.outcome="failed" |
-        .summary += "; tracked checkout edits detected before generation"' plan.json > dirty.json
+        .summary += "; tracked checkout edits detected before verification"' plan.json > dirty.json
     mv dirty.json plan.json
 fi
 if jq -e 'any(.generators[]?.paths[]?; true)' plan.json >/dev/null; then
@@ -25,7 +25,7 @@ if jq -e 'any(.generators[]?.paths[]?; true)' plan.json >/dev/null; then
     fi
 fi
 : > command.txt
-if jq -e '.outcome != "failed" and (.generated | length > 0)' plan.json >/dev/null; then
+if jq -e '.outcome != "failed" and (.generated + [.vendored[]?.path] | length > 0)' plan.json >/dev/null; then
     test -n "$revision"
     test -s generate.sh
     cp generate.sh command.txt
@@ -34,7 +34,7 @@ if jq -e '.outcome != "failed" and (.generated | length > 0)' plan.json >/dev/nu
     base=$(realpath -e "$root/$subdir")
     [[ "$root" == "$work/repo" && ("$base" == "$root" || "$base" == "$root/"*) ]]
     jq -r --slurpfile plan plan.json '
-        ($plan[0].generated | map({key:.,value:true}) | from_entries) as $paths |
+        ($plan[0] | .generated + [.vendored[]?.path] | map({key:.,value:true}) | from_entries) as $paths |
         .changes | to_entries[] | select(.value.kind != "deleted" and $paths[.value.path]) |
         "\(.key)\t\(.value.path)"' "$request" > candidates
     while IFS=$'\t' read -r id path; do
@@ -52,7 +52,7 @@ if jq -e '.outcome != "failed" and (.generated | length > 0)' plan.json >/dev/nu
     else
         status=$?
         jq --arg code "$status" '.outcome="failed" |
-            .summary += ("; generation failed with exit " + $code)' plan.json > failed.json
+            .summary += ("; verification script failed with exit " + $code)' plan.json > failed.json
         mv failed.json plan.json
     fi
 fi

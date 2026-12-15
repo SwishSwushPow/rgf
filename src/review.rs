@@ -66,11 +66,22 @@ pub struct GeneratorPath {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct VendoredFile {
+    pub path: String,
+    pub source: String,
+    pub version: String,
+    pub upstream_path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Finding {
     pub outcome: Outcome,
     pub summary: String,
     pub revision: Option<String>,
     pub generated: Vec<String>,
+    #[serde(default)]
+    pub vendored: Vec<VendoredFile>,
     #[serde(default)]
     pub unreproduced: Vec<String>,
     pub uncertain: Vec<String>,
@@ -87,6 +98,7 @@ impl Finding {
             summary: summary.into(),
             revision: None,
             generated: vec![],
+            vendored: vec![],
             uncertain: vec![],
             unreproduced: vec![],
             generators: vec![],
@@ -94,6 +106,12 @@ impl Finding {
             evidence: String::new(),
         }
     }
+    fn candidates(&self) -> impl Iterator<Item = &String> {
+        self.generated
+            .iter()
+            .chain(self.vendored.iter().map(|v| &v.path))
+    }
+
     fn validate(&self, r: &Request) -> Result<()> {
         use Outcome::*;
         ensure!(!self.summary.trim().is_empty(), "empty agent summary");
@@ -104,9 +122,25 @@ impl Finding {
             .map(|c| &c.path)
             .collect();
         let mut seen = BTreeSet::new();
+        for v in &self.vendored {
+            ensure!(
+                v.source.strip_prefix("https://").is_some_and(|url| {
+                    !url.is_empty()
+                        && !url.starts_with(['/', '?', '#'])
+                        && !url.contains(char::is_whitespace)
+                        && !url.contains(char::is_control)
+                }) && !v.version.trim().is_empty()
+                    && !v.version.contains(char::is_control)
+                    && !v.upstream_path.trim().is_empty()
+                    && !v.upstream_path.contains(char::is_control)
+                    && v.upstream_path
+                        .split('/')
+                        .all(|part| !matches!(part, "" | "." | "..")),
+                "invalid vendored source information"
+            );
+        }
         for p in self
-            .generated
-            .iter()
+            .candidates()
             .chain(&self.uncertain)
             .chain(&self.unreproduced)
         {
@@ -121,7 +155,7 @@ impl Finding {
         );
         match self.outcome {
             Complete => ensure!(
-                !self.generated.is_empty()
+                self.candidates().next().is_some()
                     && self.uncertain.is_empty()
                     && self.unreproduced.is_empty(),
                 "inconsistent complete report"
@@ -132,10 +166,10 @@ impl Finding {
         }
         if self.outcome != Failed {
             ensure!(!self.evidence.trim().is_empty(), "missing evidence");
-            if !self.generated.is_empty() {
+            if self.candidates().next().is_some() {
                 ensure!(
                     !self.command.trim().is_empty() && self.revision.is_some(),
-                    "missing generation command or checkout revision"
+                    "missing verification command or checkout revision"
                 );
             }
         }
@@ -212,6 +246,7 @@ pub struct Report<'a> {
     pub unmapped_outputs: Vec<String>,
     pub changed: usize,
     pub generated: usize,
+    pub vendored: usize,
     pub matched: usize,
     pub manual: usize,
     pub mismatched: usize,
@@ -255,13 +290,13 @@ pub fn collect<'a>(r: &'a Request, new: &Files, out: &Path) -> Result<Report<'a>
 }
 
 pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> Result<Report<'a>> {
-    let generated: BTreeSet<_> = finding.generated.iter().collect();
+    let candidates: BTreeSet<_> = finding.candidates().collect();
     let unreproduced: BTreeSet<_> = finding.unreproduced.iter().collect();
     let uncertain: BTreeSet<_> = finding.uncertain.iter().collect();
     let mut files = vec![];
     let mut matched = 0;
     for (id, change) in r.changes.iter().enumerate() {
-        let status = if generated.contains(&change.path) {
+        let status = if candidates.contains(&change.path) {
             if finding.outcome == Outcome::Failed {
                 Status::Failed
             } else {
@@ -311,7 +346,8 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
         old_source: &r.old_source,
         source: &r.source,
         warning,
-        generated: generated.len() + unreproduced.len(),
+        vendored: finding.vendored.len(),
+        generated: finding.generated.len() + unreproduced.len(),
         generator_comparison: GeneratorComparison::load(r, &finding, out),
         cached_recipe: false,
         finding,
@@ -330,7 +366,7 @@ pub fn build<'a>(r: &'a Request, new: &Files, finding: Finding, out: &Path) -> R
 impl Report<'_> {
     pub fn incomplete(&self) -> bool {
         matches!(self.finding.outcome, Outcome::Failed | Outcome::Partial)
-            || self.matched != self.generated
+            || self.matched != self.generated + self.vendored
     }
     fn print_generators(&self, verbose: bool) {
         println!("\nGenerators");
@@ -442,14 +478,32 @@ impl Report<'_> {
         }
         match agent.outcome {
             Outcome::Unchanged => println!("No changed files."),
-            Outcome::Skipped => println!("Generation check skipped."),
-            Outcome::None => println!("No generated files identified."),
+            Outcome::Skipped => println!("Source checks skipped."),
+            Outcome::None => println!("No generated or vendored files identified."),
             Outcome::Partial | Outcome::Failed => {
                 println!("{:?} review  {}", agent.outcome, safe_text(&agent.summary))
             }
             Outcome::Complete => {}
         }
-        if self.generated > 0 {
+        if self.vendored > 0 {
+            println!(
+                "Byte-identical files  {} of {} ({} generated, {} vendored)",
+                self.matched,
+                self.generated + self.vendored,
+                self.generated,
+                self.vendored
+            );
+            println!("\nVendored sources");
+            for v in &agent.vendored {
+                println!(
+                    "  {} ← {} @ {}  {}",
+                    line(&v.path),
+                    line(&v.source),
+                    line(&v.version),
+                    line(&v.upstream_path)
+                );
+            }
+        } else if self.generated > 0 {
             if self.generated == 1 && self.matched == 1 {
                 println!("✓ The generated file matches byte-for-byte.");
             } else if self.generated == self.matched {
@@ -481,18 +535,26 @@ impl Report<'_> {
             ) {
                 println!("\nAgent summary\n{}", safe_text(&agent.summary));
             }
-            for (label, text) in [("Evidence", &agent.evidence), ("Generator", &agent.command)] {
+            for (label, text) in [
+                ("Evidence", &agent.evidence),
+                ("Verification script", &agent.command),
+            ] {
                 if !text.is_empty() {
                     println!("\n{label}\n{}", safe_text(text))
                 }
             }
         }
         if self.matched > 0 {
-            println!("\nGenerated files (byte-identical)");
+            let label = match (self.generated, self.vendored) {
+                (0, _) => "Vendored",
+                (_, 0) => "Generated",
+                _ => "Generated and vendored",
+            };
+            println!("\n{label} files (byte-identical)");
             self.print_files(true);
         }
         if self.changed > 0 && self.manual == 0 {
-            println!("\nNo remaining crate changes. Review the generator information above.");
+            println!("\nNo remaining crate changes. Review the source information above.");
         } else if self.changed == 1 {
             println!("\n1 file requires manual review");
             self.print_files(false);
