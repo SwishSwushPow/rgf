@@ -45,8 +45,12 @@ if jq -e '.outcome != "failed" and (.generated + [.vendored[]?.path] | length > 
         .changes | to_entries[] | select(.value.kind != "deleted" and $paths[.value.path]) |
         "\(.key)\t\(.value.path)"' "$request" > candidates
     while IFS=$'\t' read -r id path; do
-        [[ "$(realpath -m "$base/$path")" == "$base/$path" ]]
-        rm -f -- "$base/$path"
+        # Cargo packages a symlink as the file it points to, so a candidate may
+        # be a link upstream. rm removes the link itself; only a linked parent
+        # directory could redirect it. The copy below still requires a regular file.
+        file="$base/$path"
+        [[ "$(realpath -m "${file%/*}")" == "${file%/*}" ]]
+        rm -f -- "$file"
     done < candidates
     # Give the script only the selected package paths, never stale source pins.
     jq '[.vendored[]?.path]' plan.json > vendored-paths.json
