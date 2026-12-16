@@ -1643,3 +1643,28 @@ exit 1"#,
         )
     );
 }
+
+#[test]
+fn verification_never_reuses_the_investigation_cargo_target() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    fs::write(
+        d.join("build.sh"),
+        r#"mkdir repo
+echo stale > "$CARGO_TARGET_DIR/program"
+echo '{"outcome":"partial","generated":["added"],"uncertain":["missing"],"summary":"built","evidence":"docs"}' > plan.json
+echo 'test -d "$CARGO_TARGET_DIR"; test ! -e "$CARGO_TARGET_DIR/program"; printf file > added' > generate.sh
+"#,
+    )
+    .unwrap();
+    fs::create_dir(d.join("shared")).unwrap();
+    let mut cmd = cli(d);
+    cmd.env("TMPDIR", d)
+        .env("CARGO_TARGET_DIR", d.join("shared"))
+        .args(["2.0.0", "--agent", "./build.sh"]);
+    let r = report(d, &mut cmd, 2);
+    assert_eq!(r["finding"]["outcome"], "partial", "{r}");
+    assert_eq!(r["matched"], 1);
+    assert!(d.join("shared/program").exists());
+}

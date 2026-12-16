@@ -46,6 +46,9 @@ outputs as a substitute for generation.
    downloads, extraction and environment setup in generate.sh so it runs
    in a fresh VM without files or environment left by your investigation.
    Test it with candidates removed in a disposable copy when practical.
+   If CARGO_TARGET_DIR is set, the harness replaces it with an empty directory.
+   Never hard-code its value. Use a fresh one for each test as well, since
+   Cargo can reuse programs with paths of another checkout built into them.
    If a generator still fails, preserve independent successful checks. Before
    execution the harness DELETES all listed generated and vendored files under
    repo/<source.path_in_vcs>/. Your script must place fresh bytes there.

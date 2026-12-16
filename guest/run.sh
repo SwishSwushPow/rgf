@@ -56,6 +56,13 @@ if jq -e '.outcome != "failed" and (.generated + [.vendored[]?.path] | length > 
     jq '[.vendored[]?.path]' plan.json > vendored-paths.json
     provenance=$(mktemp "$work/provenance.XXXXXXXX")
     export RGF_VENDORED_PATHS="$work/vendored-paths.json" RGF_VENDORED_OUT="$provenance"
+    # A shared Cargo target directory from the image can hold programs built
+    # from other checkouts during the investigation. Cargo may reuse them with
+    # their old source paths, so verification always starts with an empty one.
+    if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+        CARGO_TARGET_DIR=$(mktemp -d)
+        export CARGO_TARGET_DIR
+    fi
     if (cd repo && bash -eu -o pipefail ../generate.sh) </dev/null; then
         [[ "$revision" == "$(git -C repo rev-parse --verify HEAD)" ]]
         if [[ -s "$provenance" ]]; then
