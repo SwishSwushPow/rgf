@@ -167,7 +167,33 @@ fn logged_run(cmd: &mut Command, deadline: Instant, verbose: bool, phase: Phase)
 }
 
 pub const SENDIT: &[u8] = include_bytes!("../backends/sendit.sh");
-pub const CLAUDE: &[u8] = include_bytes!("../agents/claude.sh");
+
+#[derive(Clone, clap::ValueEnum)]
+pub enum Agent {
+    Claude,
+    #[value(name = "opencode")]
+    OpenCode,
+}
+
+impl Agent {
+    pub fn script(&self) -> &'static [u8] {
+        match self {
+            Self::Claude => include_bytes!("../agents/claude.sh"),
+            Self::OpenCode => include_bytes!("../agents/opencode.sh"),
+        }
+    }
+
+    fn resolve(path: &Path) -> Result<Vec<u8>> {
+        use clap::ValueEnum;
+        if let Some(agent) = path
+            .to_str()
+            .and_then(|name| Self::from_str(name, false).ok())
+        {
+            return Ok(agent.script().to_vec());
+        }
+        fs::read(path).with_context(|| format!("reading agent script {path:?}"))
+    }
+}
 
 fn declares(reader: impl BufRead, marker: &[u8]) -> io::Result<bool> {
     for line in reader.split(b'\n').take(2) {
@@ -245,10 +271,8 @@ pub fn execute(
         });
         fs::write(input.join("cached.json"), serde_json::to_vec(&json)?)?;
         include_bytes!("../guest/replay.sh").to_vec()
-    } else if args.agent == Path::new("claude") {
-        CLAUDE.to_vec()
     } else {
-        fs::read(&args.agent).with_context(|| format!("reading agent script {:?}", args.agent))?
+        Agent::resolve(&args.agent)?
     };
     let login = declares(agent.as_slice(), b"# rgf: login-v1")?;
     if !args.no_history {

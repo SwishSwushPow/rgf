@@ -27,7 +27,6 @@ struct Recipe {
 fn location(args: &Args, r: &Request) -> Option<PathBuf> {
     if args.no_cache
         || args.backend != Path::new("sendit")
-        || args.agent != Path::new("claude")
         || r.source.dirty
         || r.source.commit.is_none()
         || !r.source.repository.as_ref()?.starts_with("https://")

@@ -719,6 +719,160 @@ printf "%s" "$ORIGINAL" > added' > generate.sh"#,
 }
 
 #[test]
+fn exported_opencode_checks_guest_version_and_logs_in_only_when_needed() {
+    let dir = fixture();
+    let d = dir.path();
+    let agent = export(d, "--export-agent", "opencode");
+    assert_eq!(agent, include_bytes!("../agents/opencode.sh"));
+    fs::write(d.join("agent.sh"), agent).unwrap();
+    script(
+        &d.join("opencode"),
+        r#"
+case "$*" in
+    --version) echo "opencode v$VERSION" ;;
+    "auth list --standalone --format json") echo "$ACCOUNTS" ;;
+    "auth login --standalone") echo login >> calls ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    let login = |version: &str, accounts: &str, answer: &str| {
+        Command::new("bash")
+            .current_dir(d)
+            .env("HOME", d)
+            .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+            .env("VERSION", version)
+            .env("ACCOUNTS", accounts)
+            .env("ANSWER", answer)
+            .args(["-c", r#"bash agent.sh --login <<< "$ANSWER""#])
+            .output()
+            .unwrap()
+    };
+    assert!(!login("1.0.0", "[]", "y").status.success());
+    assert!(login("2.5.1", "[]", "n").status.success());
+    assert!(!d.join("calls").exists());
+    assert!(login("2.5.1", "[]", "y").status.success());
+    let configured = login("2.5.1", r#"[{"name":"private"}]"#, "y");
+    assert!(configured.status.success());
+    assert!(configured.stdout.is_empty() && configured.stderr.is_empty());
+    assert_eq!(fs::read_to_string(d.join("calls")).unwrap(), "login\n");
+}
+
+#[test]
+fn opencode_failure_keeps_the_diff_and_does_not_seed_the_cache() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("opencode"),
+        r#"
+if [ "$1" = --version ]; then echo 'opencode v2.5.1'; exit; fi
+test -z "$RGF_ACTIVITY"
+echo '{"type":"error","error":{"message":"Model unavailable"}}'
+exit 1"#,
+    );
+    let r = report(
+        d,
+        cli(d)
+            .env("TMPDIR", d)
+            .args(["2.0.0", "--agent", "opencode", "--no-history"]),
+        2,
+    );
+    assert!(
+        r["finding"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Model unavailable")
+    );
+    assert_eq!(r["manual"], r["files"].as_array().unwrap().len());
+    assert!(!d.join("cache/rgf").exists());
+}
+
+#[test]
+fn opencode_repairs_plans_filters_history_and_shares_recipes_with_other_agents() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("opencode"),
+        r#"
+if [ "$1" = --version ]; then echo 'opencode v2.5.1'; exit; fi
+test "$1 $2 $3 $4 $5" = "run --standalone --auto --format json"
+test -s request.json
+echo opencode >> "$FIXTURE/calls"
+if [ ! -f plan.json ]; then
+    test "$6" = "$(cat "$RGF_INPUT/prompt.md")"
+    echo '{}' > plan.json
+    echo '{"type":"tool_use","part":{"id":"a","tool":"shell","state":{"status":"error","input":{"description":"Check tool","command":"secret"},"error":"secret"}}}'
+    exit
+fi
+case "$6" in *"Repair the plan"*) ;; *) exit 1 ;; esac
+mkdir repo
+echo '{"outcome":"complete","summary":"generated","generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
+echo 'printf 2.0.0 > generated.rs' > generate.sh
+cat <<'EVENTS'
+invalid line
+{"type":"tool_use","part":{"id":"b","tool":"read","state":{"status":"completed","output":"secret"}}}
+{"type":"text","part":{"text":"OpenCode finished"}}
+EVENTS"#,
+    );
+    let output = cli(d)
+        .env("TMPDIR", d)
+        .args(["2.0.0", "--agent", "opencode", "-v"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("OpenCode finished") && !stdout.contains("secret"));
+    let history = fs::read_dir(d.join("cache/rgf/reviews/demo"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = fs::read_to_string(history.join("agent.jsonl")).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            json!({"id":"a","tool":"shell","description":"Check tool"}),
+            json!({"id":"a","failed":true}),
+            json!({"id":"b","tool":"read","description":null}),
+            json!({"id":"b","failed":false}),
+        ]
+    );
+
+    // OpenCode's script only reproduces 2.0.0. A mismatch on 3.0.0 must
+    // invoke the selected custom agent and cache its replacement script.
+    fs::write(d.join("custom.sh"), r#"
+echo custom >> "$FIXTURE/calls"
+mkdir repo
+echo '{"outcome":"complete","summary":"generated","generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
+echo 'jq -jr .new ../request.json > generated.rs' > generate.sh
+"#).unwrap();
+    for (version, agent, cached) in [
+        ("2.0.0", "./custom.sh", true),
+        ("3.0.0", "./custom.sh", false),
+        ("3.0.0", "opencode", true),
+        ("3.0.0", "claude", true),
+    ] {
+        let r = report(
+            d,
+            cli(d).env("TMPDIR", d).args([version, "--agent", agent]),
+            0,
+        );
+        assert_eq!(r["cached_recipe"], cached);
+        assert_eq!(r["matched"], 1);
+    }
+    assert_eq!(
+        fs::read_to_string(d.join("calls")).unwrap(),
+        "opencode\nopencode\nreplay\nreplay\ncustom\nreplay\nreplay\n"
+    );
+}
+
+#[test]
 fn cached_script_skips_claude_only_after_byte_verification() {
     let dir = registry(true);
     let d = dir.path();

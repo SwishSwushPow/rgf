@@ -50,7 +50,7 @@ pub fn save(request: &Request, report: &Report, root: &Path) -> Result<PathBuf> 
 }
 
 // Any guest process can replace the activity file. Accept only the two
-// event shapes emitted by the bundled agent, never raw stream payloads.
+// event shapes emitted by the bundled agents, never raw stream payloads.
 #[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Activity {

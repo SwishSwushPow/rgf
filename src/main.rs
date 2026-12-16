@@ -30,8 +30,8 @@ struct Args {
     #[arg(long, exclusive=true, value_parser=["sendit"])]
     export_backend: Option<String>,
     /// Print the bundled guest agent script and exit
-    #[arg(long, exclusive=true, value_parser=["claude"])]
-    export_agent: Option<String>,
+    #[arg(long, exclusive = true, value_enum)]
+    export_agent: Option<backend::Agent>,
     /// Show backend logs, the agent response, evidence and verification commands
     #[arg(short, long)]
     verbose: bool,
@@ -56,7 +56,7 @@ struct Args {
     /// Host backend name or trusted program path
     #[arg(long, default_value = "sendit", conflicts_with = "diff_only")]
     backend: PathBuf,
-    /// Guest agent name or Bash script path
+    /// Guest agent (claude or opencode) or Bash script path
     #[arg(long, default_value = "claude", conflicts_with = "diff_only")]
     agent: PathBuf,
     /// Total backend time limit in seconds
@@ -162,8 +162,8 @@ fn main() -> Result<ExitCode> {
         io::stdout().write_all(backend::SENDIT)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if args.export_agent.is_some() {
-        io::stdout().write_all(backend::CLAUDE)?;
+    if let Some(agent) = &args.export_agent {
+        io::stdout().write_all(agent.script())?;
         return Ok(ExitCode::SUCCESS);
     }
     let (Some(name), Some(old), Some(new)) = (&args.name, &args.old, &args.new) else {

@@ -8,7 +8,8 @@ release is assumed to have already been reviewed.
 
 Build with Rust 2024 and Cargo. The host needs curl and Git. The default
 backend needs sendit **0.12.0** on macOS and a provisioned image named
-`rust` with Rust, Git, Bash, jq, coreutils and Claude Code on the login PATH.
+`rust` with Rust, Git, Bash, jq, coreutils and the selected agent CLI on
+the login PATH. Claude Code is the default.
 Set `RGF_SENDIT_IMAGE` to select another sendit image.
 
 ```sh
@@ -17,10 +18,22 @@ review-generated-files windows-sys 0.61.2 0.101.0 \
     --json review.json --diff remaining.patch --generator-diff generator.patch
 ```
 
-Run from a terminal. In a fresh VM Claude may ask you to log in using
-`claude auth login`. The tool does not copy host credentials. Logging in
-may be necessary for every review. Claude usage can incur charges.
-A noninteractive run needs authentication already available in the guest.
+To use OpenCode, provision the **guest image** with the
+[OpenCode 2.5.1 CLI](https://github.com/anomalyco/opencode/releases/tag/v2.5.1)
+(`npm install -g @opencode/cli@2.5.1` if using npm). The adapter checks this
+version and uses the guest's [default model](https://opencode.ai/docs/models/#defaults).
+
+```sh
+review-generated-files windows-sys 0.61.2 0.101.0 --agent opencode
+```
+
+Run from a terminal. In a fresh VM the selected agent may ask you to log in
+using `claude auth login` or `opencode auth login`. If OpenCode lists no
+accounts, choose `n` to use the guest's default model without logging in.
+Check the guest's model configuration before using this option. The tool does not copy
+host credentials. Logging in may be necessary for every review. Model usage
+can incur charges. A noninteractive run needs a usable model and any
+required authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
@@ -36,8 +49,8 @@ Identical releases and `--diff-only` skip history.
   `finding.evidence` for attempted setup commands and errors.
 - `verify.sh`, when available, contains the verification script. Inspect
   it as text. Never run it on the host.
-- `agent.jsonl` records tool calls from the bundled Claude agent when
-  available. Match calls to results by ID. Bash descriptions and error
+- `agent.jsonl` records tool calls from either bundled agent when
+  available. Match calls to results by ID. Shell descriptions and error
   flags help identify failed attempts. Login, full arguments, raw tool
   output and the conversation are excluded from this event stream.
 
@@ -55,7 +68,7 @@ Use both `--no-history` and `--no-cache` to disable both.
 
 ## Reviewing vendored code
 
-The default agent also checks added or modified third-party files, such as
+Each bundled agent also checks added or modified third-party files, such as
 SQLite C sources and headers bundled in a Rust crate. It identifies the
 dependency release or commit and writes a script to fetch the original
 files inside the VM. Only byte-identical copies leave the manual patch.
@@ -104,7 +117,8 @@ advisory and do not affect the crate patch or exit status.
 
 ## Reusing verification scripts
 
-With the bundled sendit backend and Claude agent, a complete investigation
+With the bundled sendit backend, all agents share the same verification
+cache, including custom scripts selected with `--agent FILE`. A complete investigation
 that reproduces every candidate byte for byte saves one recipe per crate in
 `$XDG_CACHE_HOME/rgf/v1/<crate>.json` (default `~/.cache/rgf/v1/`). This
 requires an HTTPS repository and a clean checkout at the recorded commit.
@@ -130,9 +144,9 @@ the records and file bytes but cannot independently attest to their origin.
 Recipes predating structured generator metadata trigger a fresh investigation once.
 On later reviews with the same repository and crate directory, the tool
 tries the script in a disposable VM at the new release's commit before
-Claude login. Only previously identified outputs that changed and still
+agent login. Only previously identified outputs that changed and still
 exist are candidates. If at least one qualifies and all match byte for byte,
-Claude is skipped. **New output paths stay in the manual diff.** Use
+the selected agent is skipped. **New output paths stay in the manual diff.** Use
 `--no-cache` to investigate from scratch without reading or updating the
 cache. Delete the crate's JSON file to let the next review learn a new recipe.
 
@@ -162,7 +176,7 @@ Without `--diff`, a unique patch in the system temporary directory survives
 VM cleanup. You can delete this file when done. Use `--diff PATH` for a
 specific location that persists across system temporary file cleanup.
 
-- `--verbose` or `-v` shows backend logs, Claude's response, the investigation
+- `--verbose` or `-v` shows backend logs, the agent's response, the investigation
   summary, evidence and generation commands.
 - `--save-script generate.sh` saves the returned script verbatim for inspection
   without making it executable. Choose a new filename. If the backend returns
@@ -174,11 +188,11 @@ is involved. Crate patches include binary changes and are relative to the
 older unpacked crate root. Inspect them with `git apply --stat remaining.patch`.
 JSON includes the full list and byte comparison results even for omitted paths.
 
-An example using the same VM harness without Claude follows.
+To try a scripted agent without a model, run
 
 ```sh
 cargo run --locked -- unicode-ident 1.0.24 1.0.27 \
-    --agent examples/unicode-ident.sh --json unicode.json --diff unicode.patch
+    --agent examples/unicode-ident.sh --no-cache --json unicode.json --diff unicode.patch
 ```
 
 This scripted adapter attempts only the main Unicode table. Expect exit 2
@@ -215,7 +229,8 @@ reported source, generator, inputs and script before relying on the result.
 A failed agent or invalid response leaves the entire diff for manual review.
 A partial result can omit individually reproduced outputs. A failed
 generation command cannot remove anything from review. A structurally
-invalid Claude plan gets one repair attempt within the same time limit.
+invalid plan from either bundled agent gets one repair attempt within the
+same time limit.
 
 ## Trust and isolation
 
@@ -227,7 +242,8 @@ read-only directory with the request and driver. A separate writable result
 directory is discarded after the review. Only this temporary VM is stopped
 and reset. After a hard crash, inspect `sendit list` for orphaned VMs.
 
-Claude runs with permission prompts disabled **inside the VM**. Code from
+Both bundled agents run without interactive permission prompts **inside
+the VM**. OpenCode uses `run --standalone --auto`. Code from
 the repository and agent shares a guest account and can access that
 account's resources, including credentials and the output mount. Treat
 agent output, command logs and generated scripts as untrusted. A byte match
@@ -237,7 +253,8 @@ the agent or upstream code. Never run returned scripts directly on the host.
 
 ## Choosing and exporting integrations
 
-The binary embeds [sendit](backends/sendit.sh) and [Claude Code](agents/claude.sh).
+The binary embeds the [sendit](backends/sendit.sh), [Claude Code](agents/claude.sh)
+and [OpenCode](agents/opencode.sh) adapters.
 Installation needs no separate script files. These commands select the same
 integrations, with the third using local files from this repository.
 
@@ -248,13 +265,14 @@ review-generated-files unicode-ident 1.0.24 1.0.27 \
     --backend ./backends/sendit.sh --agent ./agents/claude.sh
 ```
 
-Export either script to customize it. Export writes just the script to
+Export any script to customize it. Export writes just the script to
 stdout and requires no network, VM or authentication. The exported scripts
 run with Bash, so they need no executable bit. Keep the header comments.
 
 ```sh
 review-generated-files --export-backend sendit > my-backend.sh
 review-generated-files --export-agent claude > my-agent.sh
+review-generated-files --export-agent opencode > my-opencode.sh
 review-generated-files unicode-ident 1.0.24 1.0.27 \
     --backend ./my-backend.sh --agent ./my-agent.sh
 ```
