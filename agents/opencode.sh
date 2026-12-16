@@ -61,7 +61,12 @@ investigate() {
             select(.state.status == "completed" or .state.status == "error") |
             {id,tool,description:(if .tool == "shell" then
                 ((.state.input.description | strings) // null) else null end)},
-            {id,failed:(.state.status == "error")}
+            # A shell call completes even if its command fails. The result
+            # then has a nonzero exit code or says how the command was killed.
+            {id,failed:(.state.status == "error" or (.tool == "shell" and
+                ((.state.metadata.metadata? | objects |
+                    (.exit // 0) != 0 or .signal != null or .timeout == true or .killed == true)
+                    // false)))}
         elif .type == "text" then {answer:(.part.text | strings)}
         elif .type == "error" then {error:(.error.message | strings)}
         else empty end) catch empty |

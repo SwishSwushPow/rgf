@@ -1115,6 +1115,10 @@ echo 'printf 2.0.0 > generated.rs' > generate.sh
 cat <<'EVENTS'
 invalid line
 {"type":"tool_use","part":{"id":"b","tool":"read","state":{"status":"completed","output":"secret"}}}
+{"type":"tool_use","part":{"id":"c","tool":"shell","state":{"status":"completed","output":"secret","metadata":{"metadata":{"status":"completed","truncated":false,"exit":0}}}}}
+{"type":"tool_use","part":{"id":"d","tool":"shell","state":{"status":"completed","output":"secret","metadata":{"metadata":{"status":"completed","truncated":false,"exit":3}}}}}
+{"type":"tool_use","part":{"id":"e","tool":"shell","state":{"status":"completed","output":"secret","metadata":{"metadata":{"status":"completed","truncated":false,"signal":"SIGKILL"}}}}}
+{"type":"tool_use","part":{"id":"f","tool":"shell","state":{"status":"completed","output":"secret","metadata":{"metadata":{"status":"running","truncated":false,"shellID":"secret"}}}}}
 {"type":"text","part":{"text":"OpenCode finished"}}
 EVENTS"#,
     );
@@ -1133,6 +1137,14 @@ EVENTS"#,
             json!({"id":"a","failed":true}),
             json!({"id":"b","tool":"read","description":null}),
             json!({"id":"b","failed":false}),
+            json!({"id":"c","tool":"shell","description":null}),
+            json!({"id":"c","failed":false}),
+            json!({"id":"d","tool":"shell","description":null}),
+            json!({"id":"d","failed":true}),
+            json!({"id":"e","tool":"shell","description":null}),
+            json!({"id":"e","failed":true}),
+            json!({"id":"f","tool":"shell","description":null}),
+            json!({"id":"f","failed":false}),
         ]
     );
 
