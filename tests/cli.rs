@@ -725,6 +725,142 @@ printf "%s" "$ORIGINAL" > added' > generate.sh"#,
     }
 }
 
+fn agent_activity(d: &Path) -> Vec<Value> {
+    let history = fs::read_dir(d.join("cache/rgf/reviews/demo"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = fs::read_to_string(history.join("agent.jsonl")).unwrap();
+    log.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn exported_codex_uses_device_login_only_when_needed() {
+    let dir = fixture();
+    let d = dir.path();
+    let agent = export(d, "--export-agent", "codex");
+    assert_eq!(agent, include_bytes!("../agents/codex.sh"));
+    fs::write(d.join("agent.sh"), agent).unwrap();
+    script(
+        &d.join("codex"),
+        r#"
+case "$*" in
+    "login status") echo private >&2; test -f configured ;;
+    "login --device-auth") echo login >> calls; touch configured ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    for key in ["guest-key", "", ""] {
+        let out = Command::new("bash")
+            .current_dir(d)
+            .env("HOME", d)
+            .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+            .env("CODEX_API_KEY", key)
+            .args(["agent.sh", "--login"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
+        if !key.is_empty() {
+            assert!(!d.join("calls").exists());
+        }
+    }
+    assert_eq!(fs::read_to_string(d.join("calls")).unwrap(), "login\n");
+}
+
+#[test]
+fn codex_repairs_in_place_and_filters_activity_across_attempts() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("codex"),
+        r#"
+test "$1 $2 $3" = "exec --model gpt-6.3-astra"
+test "$4" = "-c"
+test "$5" = 'model_reasoning_effort="high"'
+shift 5
+test "$*" = "--skip-git-repo-check --ephemeral --dangerously-bypass-approvals-and-sandbox --json -"
+test -s request.json
+prompt=$(cat)
+if [ ! -f plan.json ]; then
+    test "$prompt" = "$(cat "$RGF_INPUT/prompt.md")"
+    mkdir repo
+    echo '{}' > plan.json
+    cat <<'EVENTS'
+invalid line
+{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"secret"}}
+{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"secret","aggregated_output":"secret","exit_code":1,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"reasoning","text":"secret"}}
+EVENTS
+    exit
+fi
+case "$prompt" in *"Repair the plan"*) ;; *) exit 1 ;; esac
+test -d repo
+echo '{"outcome":"complete","summary":"generated","generated":["generated.rs"],"uncertain":[],"evidence":"docs"}' > plan.json
+echo 'printf 2.0.0 > generated.rs' > generate.sh
+cat <<'EVENTS'
+{"type":"item.completed","item":{"id":"item_0","type":"file_change","changes":[{"path":"secret"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Codex finished"}}
+EVENTS"#,
+    );
+    let out = cli(d)
+        .env("TMPDIR", d)
+        .args(["2.0.0", "--agent", "codex", "-v"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Codex finished") && !stdout.contains("secret"));
+    assert_eq!(
+        agent_activity(d),
+        vec![
+            json!({"id":"1:item_0","tool":"command_execution","description":null}),
+            json!({"id":"1:item_0","failed":true}),
+            json!({"id":"2:item_0","tool":"file_change","description":null}),
+            json!({"id":"2:item_0","failed":false}),
+        ]
+    );
+    let replay = report(d, cli(d).env("TMPDIR", d).arg("2.0.0"), 0);
+    assert_eq!(replay["cached_recipe"], true);
+    assert_eq!(replay["matched"], 1);
+}
+
+#[test]
+fn codex_failure_keeps_the_diff_even_with_a_valid_plan() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("codex"),
+        r#"
+test "$1" = exec
+test -z "$RGF_ACTIVITY"
+echo '{"outcome":"none","summary":"none","generated":[],"uncertain":[],"evidence":"docs"}' > plan.json
+echo '{"type":"turn.failed","error":{"message":"Model unavailable"}}'
+exit 1"#,
+    );
+    let r = report(
+        d,
+        cli(d)
+            .env("TMPDIR", d)
+            .args(["2.0.0", "--agent", "codex", "--no-history"]),
+        2,
+    );
+    assert!(
+        r["finding"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Model unavailable")
+    );
+    assert_eq!(r["manual"], r["files"].as_array().unwrap().len());
+    assert!(!d.join("cache/rgf").exists());
+}
+
 #[test]
 fn exported_opencode_checks_guest_version_and_logs_in_only_when_needed() {
     let dir = fixture();
@@ -857,8 +993,9 @@ echo '{"outcome":"none","summary":"ok","generated":[],"uncertain":[],"evidence":
         &d.join("claude"),
         &format!("if [ \"$1\" = auth ]; then exit; fi\n{body}"),
     );
+    script(&d.join("codex"), body);
     fs::write(d.join("custom.sh"), format!("set -eu\n{body}")).unwrap();
-    for agent in ["claude", "./custom.sh"] {
+    for agent in ["claude", "codex", "./custom.sh"] {
         report(
             d,
             cli(d)
@@ -989,19 +1126,8 @@ EVENTS"#,
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("OpenCode finished") && !stdout.contains("secret"));
-    let history = fs::read_dir(d.join("cache/rgf/reviews/demo"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let log = fs::read_to_string(history.join("agent.jsonl")).unwrap();
-    let events: Vec<Value> = log
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
     assert_eq!(
-        events,
+        agent_activity(d),
         vec![
             json!({"id":"a","tool":"shell","description":"Check tool"}),
             json!({"id":"a","failed":true}),

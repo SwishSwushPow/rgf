@@ -5,6 +5,7 @@ use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path, process:
 #[derive(Clone, clap::ValueEnum)]
 pub enum Agent {
     Claude,
+    Codex,
     #[value(name = "opencode")]
     OpenCode,
 }
@@ -13,6 +14,7 @@ impl Agent {
     pub fn script(&self) -> &'static [u8] {
         match self {
             Self::Claude => include_bytes!("../agents/claude.sh"),
+            Self::Codex => include_bytes!("../agents/codex.sh"),
             Self::OpenCode => include_bytes!("../agents/opencode.sh"),
         }
     }

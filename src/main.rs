@@ -57,7 +57,7 @@ struct Args {
     /// Host backend name or trusted program path
     #[arg(long, default_value = "sendit", conflicts_with = "diff_only")]
     backend: PathBuf,
-    /// Guest agent (claude or opencode) or Bash script path
+    /// Guest agent (claude, codex or opencode) or Bash script path
     #[arg(long, default_value = "claude", conflicts_with = "diff_only")]
     agent: PathBuf,
     /// Total backend time limit in seconds

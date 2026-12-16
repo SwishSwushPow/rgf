@@ -18,6 +18,15 @@ review-generated-files windows-sys 0.61.2 0.101.0 \
     --json review.json --diff remaining.patch --generator-diff generator.patch
 ```
 
+To use Codex, install the [Codex CLI](https://developers.openai.com/codex/cli/)
+in the **guest image** (`npm install -g @openai/codex` if using npm).
+The adapter uses `gpt-6.3-astra` with `high` reasoning effort for both the
+initial investigation and any plan repair.
+
+```sh
+review-generated-files windows-sys 0.61.2 0.101.0 --agent codex
+```
+
 To use OpenCode, provision the **guest image** with the
 [OpenCode 2.5.1 CLI](https://github.com/anomalyco/opencode/releases/tag/v2.5.1)
 (`npm install -g @opencode/cli@2.5.1` if using npm). The adapter checks this
@@ -28,13 +37,20 @@ unless you [select a model](#opencode-settings).
 review-generated-files windows-sys 0.61.2 0.101.0 --agent opencode
 ```
 
-Run from a terminal. In a fresh VM the selected agent may ask you to log in
-using `claude auth login` or `opencode auth login`. If OpenCode lists no
-accounts, choose `n` to use the guest's default model without logging in.
-Check the guest's model configuration before using this option. Host
-credentials stay on the host unless you supply `RGF_OPENCODE_API_KEY`.
-Logging in may be necessary for every review. Model usage
-can incur charges. A noninteractive run needs a usable model and any
+Run from a terminal. In a fresh VM the selected agent may ask you to log in.
+
+- Claude uses `claude auth login`.
+- Codex uses [device login](https://developers.openai.com/codex/auth/#login-on-headless-devices)
+  (`codex login --device-auth`). Open the displayed link in your browser and
+  enter the code. Your account or workspace must allow device login. The
+  adapter skips login if the guest is signed in or has `CODEX_API_KEY` set.
+- OpenCode offers `opencode auth login` if it lists no accounts. Choose
+  `n` to use the guest's default model without logging in. Check the guest's
+  model configuration before using this option.
+
+Host credentials stay on the host unless you supply `RGF_OPENCODE_API_KEY`.
+Logging in may be necessary for every review. Model usage can incur
+charges. A noninteractive run needs a usable model and any
 required authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
@@ -63,8 +79,8 @@ A custom endpoint skips interactive provider login. The VM's `localhost`
 refers to the guest. The default sendit network blocks access to the Mac
 and LAN, so these variables alone cannot reach oMLX on the host.
 
-Only a fresh OpenCode investigation receives the settings. Claude, custom
-scripts and cache replays ignore them. Use `--no-cache` to force a new run.
+Only a fresh OpenCode investigation receives the settings. Claude, Codex,
+custom scripts and cache replays ignore them. Use `--no-cache` to force a new run.
 The host puts the key in a separate temporary input file. The adapter
 redacts exact copies in OpenCode diagnostics and activity events. Guest
 code can read the key and include it in other artifacts, so treat review
@@ -83,9 +99,9 @@ Identical releases and `--diff-only` skip history.
   `finding.evidence` for attempted setup commands and errors.
 - `verify.sh`, when available, contains the verification script. Inspect
   it as text. Never run it on the host.
-- `agent.jsonl` records tool calls from either bundled agent when
-  available. Match calls to results by ID. Shell descriptions and error
-  flags help identify failed attempts. Login, full arguments, raw tool
+- `agent.jsonl` records tool calls from bundled agents when available.
+  Match calls to results by ID. Codex records tool types and available
+  failure flags without command text. Login, full arguments, raw tool
   output and the conversation are excluded from this event stream.
 
 The agent may fetch official tools and historical inputs and extract
@@ -263,7 +279,7 @@ reported source, generator, inputs and script before relying on the result.
 A failed agent or invalid response leaves the entire diff for manual review.
 A partial result can omit individually reproduced outputs. A failed
 generation command cannot remove anything from review. A structurally
-invalid plan from either bundled agent gets one repair attempt within the
+invalid plan from a bundled agent gets one repair attempt within the
 same time limit.
 
 ## Trust and isolation
@@ -276,8 +292,9 @@ read-only directory with the request and driver. A separate writable result
 directory is discarded after the review. Only this temporary VM is stopped
 and reset. After a hard crash, inspect `sendit list` for orphaned VMs.
 
-Both bundled agents run without interactive permission prompts **inside
-the VM**. OpenCode uses `run --standalone --auto`. Code from
+All bundled agents run without interactive permission prompts **inside
+the VM**. Codex uses `exec --dangerously-bypass-approvals-and-sandbox`
+and relies on the VM for isolation. OpenCode uses `run --standalone --auto`. Code from
 the repository and agent shares a guest account and can access that
 account's resources, including credentials and the output mount. Treat
 agent output, command logs and generated scripts as untrusted. A byte match
@@ -287,8 +304,9 @@ the agent or upstream code. Never run returned scripts directly on the host.
 
 ## Choosing and exporting integrations
 
-The binary embeds the [sendit](backends/sendit.sh), [Claude Code](agents/claude.sh)
-and [OpenCode](agents/opencode.sh) adapters.
+The binary embeds the [sendit](backends/sendit.sh) backend and the
+[Claude Code](agents/claude.sh), [Codex](agents/codex.sh) and
+[OpenCode](agents/opencode.sh) agents.
 Installation needs no separate script files. These commands select the same
 integrations, with the third using local files from this repository.
 
@@ -306,6 +324,7 @@ run with Bash, so they need no executable bit. Keep the header comments.
 ```sh
 review-generated-files --export-backend sendit > my-backend.sh
 review-generated-files --export-agent claude > my-agent.sh
+review-generated-files --export-agent codex > my-codex.sh
 review-generated-files --export-agent opencode > my-opencode.sh
 review-generated-files unicode-ident 1.0.24 1.0.27 \
     --backend ./my-backend.sh --agent ./my-agent.sh
