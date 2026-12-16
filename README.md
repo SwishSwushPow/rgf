@@ -90,7 +90,8 @@ authenticated requests.
 ### Docker
 
 Use `--backend docker` with a local Docker Engine running Linux containers.
-Build the [review image](backends/Dockerfile) from the repository root.
+The [review image](backends/Dockerfile) includes Claude Code, Codex and
+OpenCode 2.5.1. Build it from the repository root.
 Passing the Dockerfile on stdin keeps your checkout out of the build context.
 
 ```sh
