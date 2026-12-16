@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
-    process::Command,
 };
 
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -86,7 +85,7 @@ fn index(name: &str) -> Result<String> {
 }
 
 fn get(url: &str) -> Result<Vec<u8>> {
-    let out = Command::new("curl")
+    let out = crate::agent::host_command("curl")
         .args([
             "-q",
             "--fail",

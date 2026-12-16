@@ -1,3 +1,4 @@
+mod agent;
 mod backend;
 mod cache;
 mod history;
@@ -31,7 +32,7 @@ struct Args {
     export_backend: Option<String>,
     /// Print the bundled guest agent script and exit
     #[arg(long, exclusive = true, value_enum)]
-    export_agent: Option<backend::Agent>,
+    export_agent: Option<agent::Agent>,
     /// Show backend logs, the agent response, evidence and verification commands
     #[arg(short, long)]
     verbose: bool,

@@ -7,7 +7,6 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 // Git reads directory entries, which may spell a path differently from the archive.
@@ -52,7 +51,7 @@ pub fn write(path: Option<&Path>, report: &Report, old: &Files, new: &Files) -> 
         verify_paths(&root, expected)?;
     }
     let temp = patch_file(path, "review-")?;
-    let status = Command::new("git")
+    let status = crate::agent::host_command("git")
         .current_dir(dir.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")

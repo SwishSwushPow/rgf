@@ -21,7 +21,8 @@ review-generated-files windows-sys 0.61.2 0.101.0 \
 To use OpenCode, provision the **guest image** with the
 [OpenCode 2.5.1 CLI](https://github.com/anomalyco/opencode/releases/tag/v2.5.1)
 (`npm install -g @opencode/cli@2.5.1` if using npm). The adapter checks this
-version and uses the guest's [default model](https://opencode.ai/docs/models/#defaults).
+version and uses the guest's [default model](https://opencode.ai/docs/models/#defaults)
+unless you [select a model](#opencode-settings).
 
 ```sh
 review-generated-files windows-sys 0.61.2 0.101.0 --agent opencode
@@ -30,12 +31,45 @@ review-generated-files windows-sys 0.61.2 0.101.0 --agent opencode
 Run from a terminal. In a fresh VM the selected agent may ask you to log in
 using `claude auth login` or `opencode auth login`. If OpenCode lists no
 accounts, choose `n` to use the guest's default model without logging in.
-Check the guest's model configuration before using this option. The tool does not copy
-host credentials. Logging in may be necessary for every review. Model usage
+Check the guest's model configuration before using this option. Host
+credentials stay on the host unless you supply `RGF_OPENCODE_API_KEY`.
+Logging in may be necessary for every review. Model usage
 can incur charges. A noninteractive run needs a usable model and any
 required authentication already available in the guest.
 The default backend has a 1,800 second total budget including VM startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
+
+### OpenCode settings
+
+Set these variables on the host for the bundled `--agent opencode` adapter.
+Leave them unset to use the guest's normal OpenCode configuration.
+
+| Variable | Meaning |
+|---|---|
+| `RGF_OPENCODE_MODEL` | OpenCode's `provider/model` selector, or the server's exact model ID when a base URL is set. |
+| `RGF_OPENCODE_BASE_URL` | Optional [OpenAI-compatible endpoint](https://opencode.ai/docs/models/#compatible), including the API path. Requires a model. |
+| `RGF_OPENCODE_API_KEY` | Optional key for that endpoint only. A nonempty key requires a base URL. |
+
+For example, to use a tool-capable model on an OpenAI-compatible server
+reachable from the guest, replace the example URL and model ID below.
+
+```sh
+RGF_OPENCODE_BASE_URL=https://inference.example.org/v1 \
+RGF_OPENCODE_MODEL=org/my-model \
+review-generated-files windows-sys 0.61.2 0.101.0 --agent opencode
+```
+
+A custom endpoint skips interactive provider login. The VM's `localhost`
+refers to the guest. The default sendit network blocks access to the Mac
+and LAN, so these variables alone cannot reach oMLX on the host.
+
+Only a fresh OpenCode investigation receives the settings. Claude, custom
+scripts and cache replays ignore them. Use `--no-cache` to force a new run.
+The host puts the key in a separate temporary input file. The adapter
+redacts exact copies in OpenCode diagnostics and activity events. Guest
+code can read the key and include it in other artifacts, so treat review
+history as sensitive. Use a short-lived, limited key and HTTPS for
+authenticated requests.
 
 ## Inspecting a past review
 

@@ -69,6 +69,9 @@ fn registry(with_vcs: bool) -> tempfile::TempDir {
 fn cli(d: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_review-generated-files"));
     cmd.current_dir(d)
+        .env_remove("RGF_OPENCODE_BASE_URL")
+        .env_remove("RGF_OPENCODE_MODEL")
+        .env_remove("RGF_OPENCODE_API_KEY")
         .env("XDG_CACHE_HOME", d.join("cache"))
         .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
         .args(["demo", "1.0.0", "--json", "out.json", "--diff", "out.patch"]);
@@ -638,6 +641,10 @@ if [ "$1" = --version ]; then echo 'sendit 0.12.0'; exit; fi
 if [ "$3" = ssh ]; then
     export FIXTURE=$PWD
     cd "$2"
+    if test -f cached.json; then
+        test ! -e rgf-opencode.json
+        test ! -e rgf-opencode.key
+    fi
     exec bash ./run.sh "$2/../output"
 fi"#,
     );
@@ -758,6 +765,165 @@ esac"#,
 }
 
 #[test]
+fn opencode_uses_explicit_models_and_optional_endpoint_credentials() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("opencode"),
+        r#"
+if [ "$1" = --version ]; then echo 'opencode v2.5.1'; exit; fi
+test "$1" = run
+test "$6" = --model
+test "$7" = "$(jq -er .model "$OPENCODE_CONFIG")"
+test "$OPENCODE_CONFIG" = "$RGF_INPUT/rgf-opencode.json"
+test -z "${RGF_OPENCODE_BASE_URL-}${RGF_OPENCODE_MODEL-}${RGF_OPENCODE_API_KEY-}"
+key="$RGF_INPUT/rgf-opencode.key"
+if [ "$CASE" = native ]; then
+    test "$7" = 'provider/org/coder'
+    jq -e 'has("providers") | not' "$OPENCODE_CONFIG"
+    test ! -e "$key"
+else
+    test "$7" = rgf/review
+    jq -e '.providers.rgf |
+        .package == "@opencode/ai/providers/openai-compatible" and
+        .settings.baseURL == "https://example.org/v1" and
+        .models.review.modelID == "org/my-model" and
+        .models.review.capabilities.tools' "$OPENCODE_CONFIG"
+    if [ "$CASE" = keyed ]; then
+        jq -e '.providers.rgf.settings.apiKey == "{file:./rgf-opencode.key}"' "$OPENCODE_CONFIG"
+        test "$(cat "$key")" = 'private-test-key'
+        if grep -q private-test-key "$OPENCODE_CONFIG" request.json; then exit 1; fi
+    else
+        jq -e '.providers.rgf.settings | has("apiKey") | not' "$OPENCODE_CONFIG"
+        test ! -e "$key"
+    fi
+    # The login phase runs from the input directory and must skip auth.
+    (cd "$RGF_INPUT" && bash ./agent.sh --login)
+fi
+case "$8" in
+    *"Repair the plan"*) echo '{"outcome":"none","summary":"ok","generated":[],"uncertain":[],"evidence":"docs"}' > plan.json ;;
+    *) echo '{}' > plan.json ;;
+esac"#,
+    );
+    for mode in ["native", "keyed", "anonymous"] {
+        let mut cmd = cli(d);
+        cmd.env("TMPDIR", d)
+            .env("CASE", mode)
+            .args(["2.0.0", "--agent", "opencode"]);
+        if mode == "native" {
+            cmd.env("RGF_OPENCODE_MODEL", "provider/org/coder");
+        } else {
+            cmd.env("RGF_OPENCODE_BASE_URL", "https://example.org/v1/")
+                .env("RGF_OPENCODE_MODEL", "org/my-model");
+        }
+        if mode == "keyed" {
+            cmd.env("RGF_OPENCODE_API_KEY", "private-test-key");
+        }
+        let r = report(d, &mut cmd, 0);
+        assert_eq!(r["finding"]["outcome"], "none");
+        assert!(!r.to_string().contains("private-test-key"));
+    }
+}
+
+#[test]
+fn invalid_opencode_settings_fail_before_startup_and_only_for_opencode() {
+    let dir = registry(true);
+    let d = dir.path();
+    script(&d.join("sendit"), "touch started; exit 1");
+    for (name, value) in [
+        ("RGF_OPENCODE_API_KEY", "private-test-key"),
+        ("RGF_OPENCODE_BASE_URL", "https://example.org/v1"),
+        ("RGF_OPENCODE_MODEL", "{file:/etc/hosts}"),
+    ] {
+        let r = report(
+            d,
+            cli(d)
+                .env(name, value)
+                .args(["2.0.0", "--agent", "opencode"]),
+            2,
+        );
+        assert!(r["finding"]["summary"].as_str().unwrap().contains(name));
+        assert!(!r.to_string().contains("private-test-key"));
+        assert!(!d.join("started").exists());
+    }
+    mock_guest(d);
+    let body = r#"
+test -z "${RGF_OPENCODE_API_KEY-}"
+test ! -e "$RGF_INPUT/rgf-opencode.key"
+test ! -e "$RGF_INPUT/rgf-opencode.json"
+echo '{"outcome":"none","summary":"ok","generated":[],"uncertain":[],"evidence":"docs"}' > plan.json"#;
+    script(
+        &d.join("claude"),
+        &format!("if [ \"$1\" = auth ]; then exit; fi\n{body}"),
+    );
+    fs::write(d.join("custom.sh"), format!("set -eu\n{body}")).unwrap();
+    for agent in ["claude", "./custom.sh"] {
+        report(
+            d,
+            cli(d)
+                .env("TMPDIR", d)
+                .env("RGF_OPENCODE_API_KEY", "private-test-key")
+                .args(["2.0.0", "--agent", agent]),
+            0,
+        );
+    }
+}
+
+#[test]
+fn opencode_redacts_keys_echoed_by_a_failing_provider() {
+    let dir = registry(true);
+    let d = dir.path();
+    mock_guest(d);
+    script(
+        &d.join("opencode"),
+        r#"
+if [ "$1" = --version ]; then echo 'opencode v2.5.1'; exit; fi
+echo 'rejected private-test-key' >&2
+echo '{"type":"text","part":{"text":"response private-test-key"}}'
+echo '{"type":"tool_use","part":{"id":"a","tool":"shell","state":{"status":"error","input":{"description":"test private-test-key"}}}}'
+echo '{"type":"error","error":{"message":"invalid private-test-key"}}'
+exit 1"#,
+    );
+    for verbose in [false, true] {
+        let mut cmd = cli(d);
+        cmd.env("TMPDIR", d)
+            .env("RGF_OPENCODE_MODEL", "coder")
+            .env("RGF_OPENCODE_BASE_URL", "https://example.org/v1")
+            .env("RGF_OPENCODE_API_KEY", "private-test-key")
+            .args(["2.0.0", "--agent", "opencode"]);
+        if verbose {
+            cmd.arg("-v");
+        }
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stdout.contains("private-test-key") && !stderr.contains("private-test-key"));
+        let json = fs::read_to_string(d.join("out.json")).unwrap();
+        assert!(!json.contains("private-test-key"));
+        if verbose {
+            assert!(stdout.contains("response [redacted]"));
+            assert!(stderr.contains("rejected [redacted]"));
+        } else {
+            assert!(json.contains("invalid [redacted]"), "{json}");
+        }
+    }
+    for run in fs::read_dir(d.join("cache/rgf/reviews/demo")).unwrap() {
+        let path = run.unwrap().path();
+        let events = fs::read_to_string(path.join("agent.jsonl")).unwrap();
+        assert!(events.contains("test [redacted]"));
+        for file in ["request.json", "report.json", "agent.jsonl"] {
+            assert!(
+                !fs::read_to_string(path.join(file))
+                    .unwrap()
+                    .contains("private-test-key")
+            );
+        }
+    }
+}
+
+#[test]
 fn opencode_failure_keeps_the_diff_and_does_not_seed_the_cache() {
     let dir = registry(true);
     let d = dir.path();
@@ -860,7 +1026,10 @@ echo 'jq -jr .new ../request.json > generated.rs' > generate.sh
     ] {
         let r = report(
             d,
-            cli(d).env("TMPDIR", d).args([version, "--agent", agent]),
+            cli(d)
+                .env("TMPDIR", d)
+                .env("RGF_OPENCODE_API_KEY", "unused-on-replay")
+                .args([version, "--agent", agent]),
             0,
         );
         assert_eq!(r["cached_recipe"], cached);
