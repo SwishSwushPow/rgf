@@ -1,5 +1,5 @@
 #!/bin/bash
-# Non-LLM adapter for one specific release, executed only inside sendit.
+# Non-LLM adapter for one specific release, executed only inside the guest.
 set -euo pipefail
 jq -e '.name=="unicode-ident" and .new=="1.0.27" and .source.commit=="c1ac3afb721f3cea6527bc2255340a04d0de3ca0"' "$1" >/dev/null
 git init -q repo

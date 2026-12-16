@@ -28,7 +28,7 @@ struct Args {
     #[arg(required_unless_present_any=["export_backend","export_agent"])]
     new: Option<String>,
     /// Print the bundled host backend script and exit
-    #[arg(long, exclusive=true, value_parser=["sendit"])]
+    #[arg(long, exclusive=true, value_parser=["sendit", "docker"])]
     export_backend: Option<String>,
     /// Print the bundled guest agent script and exit
     #[arg(long, exclusive = true, value_enum)]
@@ -54,7 +54,7 @@ struct Args {
     /// Save the generator patch here instead of a temporary file
     #[arg(long, value_name = "FILE", conflicts_with = "diff_only")]
     generator_diff: Option<PathBuf>,
-    /// Host backend name or trusted program path
+    /// Host backend (sendit, docker) or trusted program path
     #[arg(long, default_value = "sendit", conflicts_with = "diff_only")]
     backend: PathBuf,
     /// Guest agent (claude, codex or opencode) or Bash script path
@@ -159,8 +159,8 @@ fn validate_outputs(args: &Args) -> Result<()> {
 
 fn main() -> Result<ExitCode> {
     let args = Args::parse();
-    if args.export_backend.is_some() {
-        io::stdout().write_all(backend::SENDIT)?;
+    if let Some(name) = args.export_backend {
+        io::stdout().write_all(backend::bundled(name.as_ref()).expect("validated backend name"))?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(agent) = &args.export_agent {
@@ -182,7 +182,9 @@ fn main() -> Result<ExitCode> {
         source: package::source(&b),
         changes: package::changes(&a, &b),
     };
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()?;
     let report = if request.changes.is_empty() || args.diff_only {
         let finding = if request.changes.is_empty() {
             Finding::empty(Outcome::Unchanged, "No changed files")

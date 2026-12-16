@@ -9,7 +9,7 @@ if [[ $1 == --login ]]; then
 fi
 
 if ! claude auth status >/dev/null; then
-    echo "Claude needs authentication. Run in a terminal to log in inside the VM." >&2
+    echo "Claude needs authentication. Run in a terminal to log in inside the guest." >&2
     exit 1
 fi
 

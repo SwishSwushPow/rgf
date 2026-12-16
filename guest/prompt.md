@@ -27,7 +27,7 @@ outputs as a substitute for generation.
    versioned archives when different outputs need different headers.
    A missing system package is not by itself a blocker. Check installed
    libraries and search paths. Without sudo, you may download official
-   packages for this VM and extract them and dependencies into a temporary
+   packages for this guest and extract them and dependencies into a temporary
    directory, or install tools under a private prefix. Verify releases with
    available checksums. For example, bindgen can use a locally extracted
    libclang via LIBCLANG_PATH and LD_LIBRARY_PATH. On Debian 13 a working
@@ -37,14 +37,14 @@ outputs as a substitute for generation.
      export LIBCLANG_PATH="$PWD/local/usr/lib/llvm-19/lib"
      export LD_LIBRARY_PATH="$PWD/local/usr/lib/$(gcc -dumpmachine)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
    Adapt to available packages and check transitive dependencies. Keep setup
-   local to the VM. Never change system configuration. Try a reasonable alternative
+   local to the guest. Never change system configuration. Try a reasonable alternative
    after a failure. Record attempted commands, errors and remaining blockers
    in evidence before declaring outputs unreproduced. Avoid secrets.
 3. For reproducible candidates write ./generate.sh, a noninteractive Bash
    script run by the harness from the repo root with bash -eu -o pipefail.
-   You can test commands in the VM. Include all dependency
+   You can test commands in the guest. Include all dependency
    downloads, extraction and environment setup in generate.sh so it runs
-   in a fresh VM without files or environment left by your investigation.
+   in a fresh guest without files or environment left by your investigation.
    Test it with candidates removed in a disposable copy when practical.
    If CARGO_TARGET_DIR is set, the harness replaces it with an empty directory.
    Never hard-code its value. Use a fresh one for each test as well, since

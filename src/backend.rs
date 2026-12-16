@@ -166,7 +166,13 @@ fn logged_run(cmd: &mut Command, deadline: Instant, verbose: bool, phase: Phase)
     Ok(())
 }
 
-pub const SENDIT: &[u8] = include_bytes!("../backends/sendit.sh");
+pub fn bundled(name: &Path) -> Option<&'static [u8]> {
+    match name.to_str()? {
+        "sendit" => Some(include_bytes!("../backends/sendit.sh")),
+        "docker" => Some(include_bytes!("../backends/docker.sh")),
+        _ => None,
+    }
+}
 
 fn declares(reader: impl BufRead, marker: &[u8]) -> io::Result<bool> {
     for line in reader.split(b'\n').take(2) {
@@ -179,9 +185,9 @@ fn declares(reader: impl BufRead, marker: &[u8]) -> io::Result<bool> {
 
 // Lifecycle scripts are run with Bash so a redirected export needs no chmod.
 fn host_program(name: &Path, state: &Path) -> Result<std::path::PathBuf> {
-    let program = if name == Path::new("sendit") {
+    let program = if let Some(script) = bundled(name) {
         let path = state.join("backend.sh");
-        fs::write(&path, SENDIT)?;
+        fs::write(&path, script)?;
         path
     } else if name.components().count() > 1 {
         name.to_owned()

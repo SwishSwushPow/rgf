@@ -1680,3 +1680,83 @@ echo 'test -d "$CARGO_TARGET_DIR"; test ! -e "$CARGO_TARGET_DIR/program"; printf
     assert_eq!(r["matched"], 1);
     assert!(d.join("shared/program").exists());
 }
+
+#[test]
+fn docker_uses_one_container_and_recovers_after_failed_start() {
+    let dir = fixture();
+    let d = dir.path();
+    let backend = export(d, "--export-backend", "docker");
+    assert_eq!(backend, include_bytes!("../backends/docker.sh"));
+    fs::write(d.join("exported"), backend).unwrap();
+    script(
+        &d.join("docker"),
+        r#"
+cid=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+echo "$1" >> phases
+case "$1" in
+    run)
+        test "$3" = --cidfile
+        test "$4" = "$RGF_STATE/container.id"
+        test "$5" = --pull=never
+        test "$6" = --label
+        test "$7" = "rgf.review=$(cat "$RGF_STATE/token")"
+        echo "$7" > label
+        case "$*" in
+            *"--mount type=bind,src=$RGF_INPUT,dst=/mnt/input,readonly --mount type=bind,src=${RGF_INPUT%/*}/output,dst=/mnt/result --workdir /mnt/input --entrypoint sleep -- $EXPECTED_IMAGE infinity") ;;
+            *) exit 1 ;;
+        esac
+        test "$FAIL" != early || exit 1
+        echo "$cid" > "$4"
+        test "$FAIL" != late ;;
+    exec)
+        test "$*" = "exec $cid bash ./run.sh /mnt/result"
+        cd "$RGF_INPUT"
+        exec bash ./run.sh "$RGF_INPUT/../output" ;;
+    ps)
+        test "$*" = "ps --all --quiet --no-trunc --filter label=$(cat label)"
+        echo "$cid" ;;
+    stop) test "$*" = "stop -t 1 $cid" ;;
+    rm) test "$*" = "rm --force --volumes $cid" ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    fs::write(
+        d.join("guest"),
+        r#"echo '{"outcome":"none","summary":"handwritten","generated":[],"uncertain":[],"evidence":"docs"}' > plan.json"#,
+    )
+    .unwrap();
+    for (name, image, fail, code, phases) in [
+        ("docker", "", "no", 0, "run\nexec\nstop\nrm\n"),
+        ("./exported", "custom", "no", 0, "run\nexec\nstop\nrm\n"),
+        ("docker", "custom", "early", 2, "run\nps\nrm\n"),
+        ("docker", "custom", "late", 2, "run\nstop\nrm\n"),
+    ] {
+        fs::write(d.join("phases"), "").unwrap();
+        let result = report(
+            d,
+            cli(d)
+                .env("RGF_DOCKER_IMAGE", image)
+                .env(
+                    "EXPECTED_IMAGE",
+                    if image.is_empty() {
+                        "rgf:latest"
+                    } else {
+                        image
+                    },
+                )
+                .env("FAIL", fail)
+                .args(["2.0.0", "--backend", name, "--agent", "./guest"]),
+            code,
+        );
+        assert_eq!(fs::read_to_string(d.join("phases")).unwrap(), phases);
+        if code == 2 {
+            assert!(
+                result["finding"]["summary"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("starting backend"),
+                "{result}"
+            );
+        }
+    }
+}

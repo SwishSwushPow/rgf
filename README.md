@@ -37,7 +37,7 @@ unless you [select a model](#opencode-settings).
 review-generated-files windows-sys 0.61.2 0.101.0 --agent opencode
 ```
 
-Run from a terminal. In a fresh VM the selected agent may ask you to log in.
+Run from a terminal. In a fresh guest the selected agent may ask you to log in.
 
 - Claude uses `claude auth login`.
 - Codex uses [device login](https://developers.openai.com/codex/auth/#login-on-headless-devices)
@@ -52,7 +52,7 @@ Host credentials stay on the host unless you supply `RGF_OPENCODE_API_KEY`.
 Logging in may be necessary for every review. Model usage can incur
 charges. A noninteractive run needs a usable model and any
 required authentication already available in the guest.
-The default backend has a 1,800 second total budget including VM startup and
+Each review has a 1,800 second total budget including guest startup and
 login. Set `--timeout SECONDS` to change it. Cleanup gets a separate budget.
 
 ### OpenCode settings
@@ -75,7 +75,7 @@ RGF_OPENCODE_MODEL=org/my-model \
 review-generated-files windows-sys 0.61.2 0.101.0 --agent opencode
 ```
 
-A custom endpoint skips interactive provider login. The VM's `localhost`
+A custom endpoint skips interactive provider login. The guest's `localhost`
 refers to the guest. The default sendit network blocks access to the Mac
 and LAN, so these variables alone cannot reach oMLX on the host.
 
@@ -86,6 +86,27 @@ redacts exact copies in OpenCode diagnostics and activity events. Guest
 code can read the key and include it in other artifacts, so treat review
 history as sensitive. Use a short-lived, limited key and HTTPS for
 authenticated requests.
+
+### Docker
+
+Use `--backend docker` with a local Docker Engine running Linux containers.
+Build the [review image](backends/Dockerfile) from the repository root.
+Passing the Dockerfile on stdin keeps your checkout out of the build context.
+
+```sh
+docker build --build-arg REVIEW_UID="$(id -u)" -t rgf:latest - < backends/Dockerfile
+review-generated-files windows-sys 0.61.2 0.101.0 --backend docker
+```
+
+Set `RGF_DOCKER_IMAGE` to use another local image. Reviews never pull images.
+Provide the tools listed above on PATH and a writable home for the invoking
+UID and GID (1000:1000 when invoked as root). The daemon must see the
+temporary directories at the same paths and preserve bind mount ownership.
+For Docker Desktop, set `TMPDIR` to a shared directory if necessary.
+Remote daemons and user namespace remapping are unsupported.
+
+To try Docker without agent login, add `--backend docker` to the
+[scripted example](#reviewing-changes) below.
 
 ## Inspecting a past review
 
@@ -106,7 +127,7 @@ Identical releases and `--diff-only` skip history.
 
 The agent may fetch official tools and historical inputs and extract
 dependencies locally in the guest without sudo. It should include setup
-in the script for fresh VMs. An unpinned tool version can be tried and
+in the script for fresh guests. An unpinned tool version can be tried and
 reported as tested. The host still requires an exact byte match.
 
 History is best effort. A failure may leave only some artifacts. Guest
@@ -121,7 +142,7 @@ Use both `--no-history` and `--no-cache` to disable both.
 Each bundled agent also checks added or modified third-party files, such as
 SQLite C sources and headers bundled in a Rust crate. It identifies the
 dependency release or commit and writes a script to fetch the original
-files inside the VM. Only byte-identical copies leave the manual patch.
+files inside the guest. Only byte-identical copies leave the manual patch.
 Local edits, including line ending changes, stay visible. An unresolved
 origin is reported as uncertain and requires manual review.
 
@@ -149,7 +170,7 @@ and the paths associated with each generator. JSON retains these details.
 
 When upstream changes are found, the CLI saves a separate temporary patch
 and prints a `less` command before the crate review command. This patch
-survives VM cleanup. Use `--generator-diff FILE` to choose its destination.
+survives guest cleanup. Use `--generator-diff FILE` to choose its destination.
 Paths are relative to the upstream repository root. Binary changes
 are marked without embedding their contents. An empty patch means the listed
 paths were unchanged. Missing paths in both trees, dirty or unavailable
@@ -167,7 +188,7 @@ advisory and do not affect the crate patch or exit status.
 
 ## Reusing verification scripts
 
-With the bundled sendit backend, all agents share the same verification
+With either bundled backend, all agents share the same verification
 cache, including custom scripts selected with `--agent FILE`. A complete investigation
 that reproduces every candidate byte for byte saves one recipe per crate in
 `$XDG_CACHE_HOME/rgf/v1/<crate>.json` (default `~/.cache/rgf/v1/`). This
@@ -193,7 +214,7 @@ the records and file bytes but cannot independently attest to their origin.
 
 Recipes predating structured generator metadata trigger a fresh investigation once.
 On later reviews with the same repository and crate directory, the tool
-tries the script in a disposable VM at the new release's commit before
+tries the script in a disposable guest at the new release's commit before
 agent login. Only previously identified outputs that changed and still
 exist are candidates. If at least one qualifies and all match byte for byte,
 the selected agent is skipped. **New output paths stay in the manual diff.** Use
@@ -201,7 +222,7 @@ the selected agent is skipped. **New output paths stay in the manual diff.** Use
 cache. Delete the crate's JSON file to let the next review learn a new recipe.
 
 Replay gets up to half the total timeout. If it fails or any output differs,
-the agent starts in a fresh VM with the remaining time. Interrupts and VM
+the agent starts in a fresh guest with the remaining time. Interrupts and guest
 cleanup failures stop the review.
 
 ## Reviewing changes
@@ -223,7 +244,7 @@ less < 'remaining.patch'
 ```
 
 Without `--diff`, a unique patch in the system temporary directory survives
-VM cleanup. You can delete this file when done. Use `--diff PATH` for a
+guest cleanup. You can delete this file when done. Use `--diff PATH` for a
 specific location that persists across system temporary file cleanup.
 
 - `--verbose` or `-v` shows backend logs, the agent's response, the investigation
@@ -231,9 +252,9 @@ specific location that persists across system temporary file cleanup.
 - `--save-script generate.sh` saves the returned script verbatim for inspection
   without making it executable. Choose a new filename. If the backend returns
   no script the tool prints a notice and leaves the path empty. Treat the
-  script as untrusted and keep execution inside a disposable VM.
+  script as untrusted and keep execution inside a disposable guest.
 
-For just the full diff, add `--diff-only`. No VM, authentication or model
+For just the full diff, add `--diff-only`. No guest, authentication or model
 is involved. Crate patches include binary changes and are relative to the
 older unpacked crate root. Inspect them with `git apply --stat remaining.patch`.
 JSON includes the full list and byte comparison results even for omitted paths.
@@ -256,12 +277,12 @@ metadata such as timestamps and permissions. Unsupported archive paths or
 entry types fail the review. The sorted diff includes Cargo packaging files.
 Identical releases bypass the backend.
 
-In one disposable VM the agent investigates upstream, checks out the new
+In one disposable guest the agent investigates upstream, checks out the new
 release, identifies outputs and prepares generation and retrieval instructions. The guest
 driver records Git HEAD, rejects tracked edits, removes candidate files,
 runs the script and copies
 fresh outputs. The host compares these to the newer published package after
-VM shutdown. Only `matched` paths leave the patch. All other paths remain,
+guest shutdown. Only `matched` paths leave the patch. All other paths remain,
 including deleted files, unknowns, mismatches and missing outputs.
 
 The agent's outcome describes discovery. Check the host counts separately.
@@ -292,9 +313,17 @@ read-only directory with the request and driver. A separate writable result
 directory is discarded after the review. Only this temporary VM is stopped
 and reset. After a hard crash, inspect `sendit list` for orphaned VMs.
 
+Docker uses a fresh container per attempt. It bind mounts only the temporary
+input directory (read-only) and result directory (writable). The container
+shares its Linux host's kernel and uses Docker's default network, which can
+reach host and LAN services. Use a dedicated Docker environment for untrusted
+code. Check the image and daemon configuration for secrets or extra mounts.
+After a hard crash, inspect `docker ps -a --filter label=rgf.review` for
+leftover containers.
+
 All bundled agents run without interactive permission prompts **inside
-the VM**. Codex uses `exec --dangerously-bypass-approvals-and-sandbox`
-and relies on the VM for isolation. OpenCode uses `run --standalone --auto`. Code from
+the guest**. Codex uses `exec --dangerously-bypass-approvals-and-sandbox`
+and relies on the backend for isolation. OpenCode uses `run --standalone --auto`. Code from
 the repository and agent shares a guest account and can access that
 account's resources, including credentials and the output mount. Treat
 agent output, command logs and generated scripts as untrusted. A byte match
@@ -304,7 +333,7 @@ the agent or upstream code. Never run returned scripts directly on the host.
 
 ## Choosing and exporting integrations
 
-The binary embeds the [sendit](backends/sendit.sh) backend and the
+The binary embeds the [sendit](backends/sendit.sh) and [Docker](backends/docker.sh) backends and the
 [Claude Code](agents/claude.sh), [Codex](agents/codex.sh) and
 [OpenCode](agents/opencode.sh) agents.
 Installation needs no separate script files. These commands select the same
@@ -318,7 +347,7 @@ review-generated-files unicode-ident 1.0.24 1.0.27 \
 ```
 
 Export any script to customize it. Export writes just the script to
-stdout and requires no network, VM or authentication. The exported scripts
+stdout and requires no network, guest or authentication. The exported scripts
 run with Bash, so they need no executable bit. Keep the header comments.
 
 ```sh
@@ -331,7 +360,7 @@ review-generated-files unicode-ident 1.0.24 1.0.27 \
 ```
 
 You can replace just one side. For a different model inside sendit, change
-the guest agent. For another VM manager, change the host backend. A local
+the guest agent. For another runtime, change the host backend. A local
 model must be reachable from the environment you select. The sendit
 backend uses internet-only networking by default.
 
@@ -358,7 +387,7 @@ noninteractive agents.
 
 **Only use trusted host programs.** Never run the agent, generated script
 or upstream code directly on the host. Use `./` for local backend paths.
-Bare names other than `sendit` use executable lookup on PATH.
+Bare names other than `sendit` and `docker` use executable lookup on PATH.
 
 Each invocation gets two absolute path arguments, the request JSON and the
 output directory. Put `# rgf: lifecycle-v1` on line one or two of
